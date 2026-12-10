@@ -1,0 +1,12 @@
+{
+  "name": "spl-league-desk",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "test": "node tests/rules.test.mjs && node tests/bot.test.mjs && node tests/schema.test.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.3"
+  }
+}

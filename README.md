@@ -1,0 +1,151 @@
+# SPL League Desk
+
+Lineups, time slots, results and the league table for the Shatranj Premier League (Armageddon team format).
+Static web pages on GitHub Pages. Shared data and logins in Supabase (free plan). A Telegram bot posts reminders in the league group and reads results from it.
+
+## What it does
+
+| Role | Can do |
+|---|---|
+| Visitor (not signed in) | See fixtures, lineups once every lineup of the round is in, results, rules, league table, board coverage, all past seasons |
+| Player | See own board, colour, opponent and Lichess username; enter 3 time slots; record own result |
+| Captain | Submit and change the own team's lineup until the deadline (checked against the Joker, 3 C/D option and board rules); substitute after the deadline; enter slots for own players |
+| Host | Everything above, plus: create and start seasons, import the roster, set captains, generate fixtures, set playing days and colour codes, close rounds, team-battle bonus, complete a season, correct any lineup or result, download a season backup |
+
+Rules: `js/rules.js` (lineups, scoring, standings, slots). Permissions and locks: `supabase/schema.sql`.
+
+## Seasons and rounds
+
+- One season is played at a time. **Start season** completes the season in progress. The database allows only one season in progress.
+- Season status: upcoming → in progress → completed. Only a host can change it.
+- The season menu opens on the season in progress, or on the newest season when none is in progress.
+- Each season keeps its own teams, roster, fixtures, lineups, slots, results, bonus and rule settings. A player is one record across all seasons, matched by Lichess username.
+- Each round has two playing days. Round colours: green = completed, wood = in progress, outline = upcoming. The selected round has a dark bar.
+- Lineups are due by 23:30 IST on the day before the round's first playing day. Until then a lineup is visible only to its own team and the hosts. After 23:30 a team sees other lineups only after it has sent its own, and a match's lineups only when both are in. Changes need a substitution. A late lineup is accepted and costs the team 1 team point (season setting); a host can waive it.
+- Results close at 23:00 IST on playing day 2; the Telegram bot ignores result messages after that. Boards without a result when the host closes the round are discarded (0 for both).
+- Only a team's own captain (a player on that team) or a host can change the team's lineup.
+- The host closes a round when it is over (**Close Round N** on the Fixtures tab). Captains and players cannot change lineups, slots or results of a closed round or of a completed season. The database enforces this. A host can still correct them.
+- A completed season cannot be deleted.
+- **Setup → Copy roster from that season** fills the roster box from an earlier season. **Download season backup (JSON)** saves a full copy of a season.
+
+## Telegram bot
+
+The bot works only in the league's Telegram group. It runs every 15 minutes as a GitHub Actions job (`bot/bot.mjs`).
+
+On the two playing days of the round in progress, it:
+
+1. Posts a summary once a day, from 09:00 IST: every board, colours, agreed start time, and results so far.
+2. Posts "Starting within the hour" for games that have an agreed time in the next 70 minutes.
+3. Reads the group messages of those two days and records results that players post, for example:
+   - `aarav10 1-0 neha22` (first player won)
+   - `Aarav 0-1 Neha` (second player won)
+   - `aarav10 ½-½ neha22`, `aarav10 drew with neha22`, `Aarav beat Neha`
+   - A captain can post several results, one per line.
+4. Replies "Recorded: …" for each result it saves. If it sees a result it cannot match to a pairing of the round, it replies with the format.
+
+Players are named by Lichess username, full name or @Telegram username. Results from Telegram show "from Telegram" in the app. The host corrects a wrong one in the app. The bot does not change closed rounds.
+
+## Run it locally
+
+Without Supabase keys the app runs in demo mode: sample data in this browser only, with an "act as" menu to try each role.
+
+```powershell
+node tools/serve.mjs
+```
+
+Open http://localhost:5173. Run all tests (rules, bot, and the database in memory with PGlite):
+
+```powershell
+npm install
+npm test
+```
+
+Try the bot logic without sending or saving anything: set the four secrets below as environment variables, set `DRY_RUN=1`, and run `node bot/bot.mjs`.
+
+## Set up production (one time)
+
+Use a shared hosts' email address for every account, not a personal one.
+
+### 1. Supabase
+
+1. Create a project at https://supabase.com (free plan). Region: Mumbai (`ap-south-1`).
+2. Open **SQL Editor**, paste all of `supabase/schema.sql`, and run it.
+3. In the SQL Editor, add each host's sign-in email:
+   ```sql
+   insert into hosts (email) values ('hosts-email@example.com');
+   ```
+4. Open **Authentication → URL Configuration**. Set **Site URL** to `https://equibull.github.io/spl-league-desk/`. Add the same address under **Redirect URLs**.
+5. Open **Project Settings → API**. Copy the **Project URL** and the **anon public** key into `js/config.js`.
+
+The anon key is public by design. Row level security in `schema.sql` protects the data. The **service_role** key is secret: put it only in GitHub secrets, never in a file.
+
+### 2. GitHub Pages
+
+1. Sign in to GitHub as `Equibull`. Create a public repository named `spl-league-desk` with no README.
+2. Push this folder:
+   ```powershell
+   git remote add origin https://github.com/Equibull/spl-league-desk.git
+   ```
+   ```powershell
+   git push -u origin main
+   ```
+3. In the repository, open **Settings → Pages**. Source: **Deploy from a branch**, branch `main`, folder `/ (root)`.
+4. After about one minute the app is at https://equibull.github.io/spl-league-desk/.
+
+### 3. Telegram bot
+
+1. In Telegram, open **@BotFather**, send `/newbot`, and copy the bot token.
+2. Send `/setprivacy` to @BotFather, choose the bot, then **Disable**. Without this the bot cannot read group messages.
+3. Add the bot to the league group.
+4. Get the group's chat id: post any message in the group, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy `chat.id` (a negative number).
+
+### 4. GitHub secrets
+
+In the repository, open **Settings → Secrets and variables → Actions** and add:
+
+| Secret | Value | Used by |
+|---|---|---|
+| `SUPABASE_URL` | Supabase Project URL | both jobs |
+| `SUPABASE_ANON_KEY` | Supabase anon public key | keepalive |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service_role key | Telegram bot |
+| `TELEGRAM_BOT_TOKEN` | Token from @BotFather | Telegram bot |
+| `TELEGRAM_CHAT_ID` | Group chat id | Telegram bot |
+
+Then open **Actions**, select each workflow, and click **Run workflow** once to test it.
+
+- A free Supabase project pauses after about 7 days without activity. `keepalive.yml` reads one row every 3 days.
+- GitHub may delay scheduled jobs by several minutes. Reminders can arrive late.
+- GitHub stops scheduled workflows after 60 days without a commit. Re-enable them on the Actions tab if that happens.
+
+## Start a season
+
+1. Sign in with a host email. The sign-in link arrives by email.
+2. **Seasons** tab → **Start a new season**: name, short name, Joker / 3 C/D / substitution limits.
+3. **Setup** tab → paste the roster, one player per line:
+   `team, player, lichess username, pot (A–D), email, c, @telegram` — `c` marks the captain.
+4. **Import roster**. Each team needs 6 players: 3 A/B and 3 C/D. The number of teams must be even.
+5. **Generate fixtures**. Set the two playing days of each round, and each match's colour code from the colour table.
+6. **Start season**. This completes the season in progress. Captains and players can now sign in with the email in the roster.
+7. After each round: **Fixtures → Close Round N**.
+8. After the last round and the bonus places: **Complete season**.
+
+## Files
+
+| Path | Content |
+|---|---|
+| `index.html`, `css/app.css` | Page shell and styles |
+| `js/app.js` | Screens and user actions |
+| `js/rules.js` | League rules: lineups, substitutions, scoring, standings, coverage, slots, round status, roster checks |
+| `js/data.js` | Supabase store and the browser-only demo store |
+| `js/config.js` | Supabase URL and anon key |
+| `supabase/schema.sql` | Tables, one-season rule, season and round locks, row level security, write functions |
+| `bot/bot.mjs`, `bot/parse.mjs` | Telegram bot: reminders and result reading |
+| `tests/` | Rules, bot and database tests |
+| `.github/workflows/telegram-bot.yml` | Runs the bot every 15 minutes |
+| `.github/workflows/keepalive.yml` | Keeps the free Supabase project awake |
+
+## Not built yet
+
+- Playoffs: 6 boards, bracket, Destiny Swap, tiebreak player choice.
+- Disruption claims with screenshot upload and host decisions.
+- Lineup deadline (the day before the match) is shown, not enforced.

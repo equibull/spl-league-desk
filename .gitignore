@@ -1,0 +1,6 @@
+node_modules/
+.env
+*.local
+.claude/settings.local.json
+.claude/
+HANDOFF.md
