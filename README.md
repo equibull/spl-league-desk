@@ -30,12 +30,12 @@ Rules: `js/rules.js` (lineups, scoring, standings, slots). Permissions and locks
 
 ## Telegram bot
 
-The bot works only in the league's Telegram group. It runs every 15 minutes as a GitHub Actions job (`bot/bot.mjs`).
+The bot works only in the league's Telegram group. It runs 5 times a day, at 09:00, 12:00, 15:00, 18:00 and 21:00 IST, as a GitHub Actions job (`bot/bot.mjs`).
 
-On the two playing days of the round in progress, it:
+On the two playing days of the round in progress, each run:
 
-1. Posts a summary once a day, from 09:00 IST: every board, colours, agreed start time, and results so far.
-2. Posts "Starting within the hour" for games that have an agreed time in the next 70 minutes.
+1. Posts the scorecard: every match, board results so far and the match score. One scorecard per run. The 09:00 run on the day after day 2 posts it again only if it recorded new results.
+2. Posts "Starting within 3 hours": games with an agreed time in the next 3 hours. It tags each player with their Telegram username (their name if they have none). It does not tag players whose game already has a result, and it reminds each game once.
 3. Reads the group messages of those two days and records results that players post, for example:
    - `aarav10 1-0 neha22` (first player won)
    - `Aarav 0-1 Neha` (second player won)
@@ -141,7 +141,7 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
 | `supabase/schema.sql` | Tables, one-season rule, season and round locks, row level security, write functions |
 | `bot/bot.mjs`, `bot/parse.mjs` | Telegram bot: reminders and result reading |
 | `tests/` | Rules, bot and database tests |
-| `.github/workflows/telegram-bot.yml` | Runs the bot every 15 minutes |
+| `.github/workflows/telegram-bot.yml` | Runs the bot at 09:00, 12:00, 15:00, 18:00 and 21:00 IST |
 | `.github/workflows/keepalive.yml` | Keeps the free Supabase project awake |
 
 ## Not built yet

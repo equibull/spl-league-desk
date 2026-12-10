@@ -2,7 +2,7 @@ name: Telegram bot
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '30 3,6,9,12,15 * * *' # 09:00, 12:00, 15:00, 18:00, 21:00 IST
   workflow_dispatch:
 
 concurrency:

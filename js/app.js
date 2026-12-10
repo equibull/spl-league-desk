@@ -8,7 +8,7 @@ const VIEWS = { fixtures: 'Fixtures', player: 'My games', captain: 'Captain', bo
 const RES = [['', 'Result'], ['H', '1–0'], ['D', '½–½'], ['A', '0–1'], ['X', 'Both absent']];
 const RES_TXT = { H: '1–0', D: '½–½', A: '0–1', X: 'Both absent', Z: 'Discarded' };
 
-let store, me = null, seasons = [], S = null, loadedAt = 0;
+let store, me = null, seasons = [], S = null, loadedAt = 0, hosts = [];
 const ui = { view: 'fixtures', slug: '', t: 0, r: 0, p: '', draft: {}, msg: '', err: false, open: {}, subb: '', subp: '', busy: false };
 
 // ------------------------------------------------------------------ helpers
@@ -68,10 +68,10 @@ async function reload() {
 function header() {
   const auth = store.demo
     ? `<label class="who">Demo: act as<select data-act="actas"><option value="guest">Visitor (not signed in)</option><option value="admin"${store.actAs === 'admin' ? ' selected' : ''}>Host</option>${
-        store.people().map(p => `<option value="${p.id}"${store.actAs === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>`
+        store.people().map(p => `<option value="${p.id}"${store.actAs === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>${store.actAs === 'guest' ? '<button class="ghost sm" data-act="register">New player? Register</button>' : ''}`
     : me
       ? `<span class="who">${esc(me.name || me.email)}${me.isAdmin ? ' · host' : ''} <button class="ghost sm" data-act="signout">Sign out</button></span>`
-      : `<form class="who" data-form="signin"><input type="email" name="email" required placeholder="Your email" aria-label="Email"><button class="sm">Email me a sign-in link</button></form>`;
+      : `<form class="who" data-form="signin"><input type="email" name="email" required placeholder="Your email" aria-label="Email"><button class="sm">Email me a sign-in link</button><button type="button" class="ghost sm" data-act="register">New player? Register</button></form>`;
   const sel = seasons.length
     ? `<label class="who">Season<select data-act="season">${seasons.map(s => `<option value="${esc(s.slug)}"${s.slug === ui.slug ? ' selected' : ''}>${esc(s.name)}${s.status === 'completed' ? ' (completed)' : s.status === 'setup' ? ' (upcoming)' : ' (in progress)'}</option>`).join('')}</select></label>`
     : '';
@@ -323,7 +323,10 @@ function vSeasons() {
     <label class="fld">Jokers per team<input name="jokers" type="number" min="0" max="5" value="${seasons[0]?.jokers ?? 1}"></label>
     <label class="fld">3 C/D options per team<input name="cd_swaps" type="number" min="0" max="5" value="${seasons[0]?.cd_swaps ?? 1}"></label>
     <label class="fld">Substitutions per team<input name="subs" type="number" min="0" max="10" value="${seasons[0]?.subs ?? 2}"></label>
-    <div class="row"><button>Create season</button></div></form><p class="note">The new season is upcoming until you start it. Starting it completes the season in progress: only one season is played at a time.</p>` : ''}</section>`;
+    <div class="row"><button>Create season</button></div></form><p class="note">The new season is upcoming until you start it. Starting it completes the season in progress: only one season is played at a time.</p>` : ''}
+  ${me?.isAdmin ? `<h3>Hosts</h3><p class="sub">Hosts can change everything in the league. They sign in with these email addresses. At least one host must remain.</p>
+  <ul class="hosts">${hosts.map(h => `<li>${esc(h)}${h === me.email ? ' <em>(you)</em>' : ''} ${hosts.length > 1 ? `<button class="ghost sm" data-act="rmhost" data-email="${esc(h)}">Remove</button>` : ''}</li>`).join('')}</ul>
+  <form class="row" data-form="addhost"><input type="email" name="email" required placeholder="new.host@example.com" aria-label="New host email"><button>Add host</button></form>` : ''}</section>`;
 }
 
 function vSetup() {
@@ -353,8 +356,33 @@ function vSetup() {
   </section>`;
 }
 
+// Registration: name, email, Lichess ID, Chess.com ID, Telegram username (optional).
+// Each Lichess ID and Chess.com ID can belong to one email address only.
+function vRegister() {
+  const done = !!me, d = me?.pending || {};
+  return `<section class="band"><h2>${done ? 'Complete your registration' : 'Register as a player'}</h2>
+  <p class="sub">${done ? 'Your email is confirmed. Check your details and save them.' : 'Fill in your details. We check that your Lichess and Chess.com IDs are free, then email you a sign-in link. Open the link on this device to finish.'} Each Lichess ID and each Chess.com ID can be registered to one email address only.</p>
+  <form class="cfg" data-form="register">
+    <label class="fld">Your name<input name="name" required maxlength="60" value="${esc(d.name || '')}"></label>
+    ${done ? `<label class="fld">Email<input value="${esc(me.email)}" disabled></label>` : '<label class="fld">Email<input name="email" type="email" required></label>'}
+    <label class="fld">Lichess ID<input name="lichess" required pattern="[A-Za-z0-9_\\-]{2,30}" value="${esc(d.lichess || '')}"></label>
+    <label class="fld">Chess.com ID<input name="chesscom" required pattern="[A-Za-z0-9_\\-]{3,25}" value="${esc(d.chesscom || '')}"></label>
+    <label class="fld">Telegram username (for reminders in the group, optional)<input name="telegram" pattern="@?[A-Za-z0-9_]{3,32}" placeholder="@username" value="${esc(d.telegram || '')}"></label>
+    <div class="row"><button>${done ? 'Save my registration' : 'Check my IDs and email me the link'}</button>${done ? '' : '<button type="button" class="ghost" data-act="register-cancel">Cancel</button>'}</div>
+  </form></section>`;
+}
+
+// Finishes a registration started before the sign-in link was opened.
+async function finishRegistration() {
+  if (!me || me.personId || me.isAdmin || !me.pending) return;
+  try { await store.registerMe(me.pending); me = await store.me(); say('Registration complete. Welcome to the league.'); }
+  catch (e) { ui.reg = true; say(e.message, true); }
+}
+
 function render() {
   header();
+  const needReg = !!me && !me.personId && !me.isAdmin;
+  if (ui.reg || needReg) { $('#app').innerHTML = (ui.msg ? `<p class="msg ${ui.err ? 'err' : ''}" role="status">${esc(ui.msg)}</p>` : '') + vRegister(); ui.msg = ''; return; }
   const body = !S
     ? `<section class="band"><h2>No seasons yet</h2><p class="sub">${me?.isAdmin ? 'Create the first season on the Seasons tab.' : 'A host has not created a season yet.'}</p></section>${ui.view === 'seasons' ? vSeasons() : ''}`
     : ({ fixtures: vFixtures, player: vPlayer, captain: vCaptain, boards: vBoards, table: vTable, rules: vRules, seasons: vSeasons, setup: vSetup }[ui.view] || vFixtures)();
@@ -411,6 +439,13 @@ document.addEventListener('submit', e => {
   if (!k) return;
   e.preventDefault();
   const v = Object.fromEntries(new FormData(form));
+  if (k === 'register') {
+    const r = { name: v.name.trim(), email: (v.email || me?.email || '').trim().toLowerCase(), lichess: v.lichess.trim(), chesscom: v.chesscom.trim(), telegram: (v.telegram || '').trim() };
+    if (me) return act(async () => { await store.registerMe(r); me = await store.me(); ui.reg = false; }, 'Registration saved.');
+    return act(async () => { await store.register(r); ui.reg = false; if (store.demo) me = await store.me(); },
+      store.demo ? 'Demo: registered, and you now act as the new player.' : 'Your IDs are free. Check your email for the sign-in link and open it on this device.');
+  }
+  if (k === 'addhost') return act(async () => { await store.addHost(v.email); hosts = await store.listHosts(); }, 'Host added. They get host rights when they sign in with that email.');
   if (k === 'signin') return act(() => store.signIn(v.email.trim()), 'Check your email for the sign-in link. Open it on this device.');
   if (k === 'result') { const f = S.fixtures[+form.dataset.r][+form.dataset.i]; return act(() => store.reportResult(f.id, +form.dataset.b, v.outcome, v.url.trim()), 'Result saved.'); }
   if (k === 'rules') return act(async () => { await store.updateSeason(S.season.id, { rules: v.rules.trim() || null }); ui.editRules = false; }, 'Rules saved. Players and captains see the new rules.');
@@ -477,6 +512,11 @@ document.addEventListener('click', e => {
       a === 'closeround' ? `Round ${r + 1} is completed.` : `Round ${r + 1} is open again.`);
   }
   if (a === 'export') { exportSeason(); return; }
+  if (a === 'register' || a === 'register-cancel') { ui.reg = a === 'register'; render(); return; }
+  if (a === 'rmhost') {
+    if (!confirmTwice(el, `Tap again to remove ${el.dataset.email} as host`)) return;
+    return act(async () => { await store.removeHost(el.dataset.email); hosts = await store.listHosts(); }, 'Host removed.');
+  }
   if (a === 'rulesedit' || a === 'rulescancel') { ui.editRules = a === 'rulesedit'; render(); return; }
   if (a === 'rulesreset') {
     if (!confirmTwice(el, 'Tap again: replaces your text with the standard rules')) return;
@@ -520,6 +560,8 @@ async function route() {
 async function boot() {
   try {
     me = await store.me();
+    await finishRegistration();
+    hosts = me?.isAdmin ? await store.listHosts().catch(() => []) : [];
     ui.slug = parseHash().slug || ui.slug;
     await reload();
   } catch (e) { say(e.message, true); }

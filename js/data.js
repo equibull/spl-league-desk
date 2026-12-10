@@ -85,8 +85,24 @@ export async function supabaseStore(url, key) {
       const { data: { session } } = await sb.auth.getSession();
       if (!session) return null;
       const w = ok(await sb.rpc('whoami'));
-      return { email: w.email, personId: w.person_id, name: w.name, isAdmin: w.is_admin, captainOf: w.captain_of || [] };
+      return { email: w.email, personId: w.person_id, name: w.name, isAdmin: w.is_admin, captainOf: w.captain_of || [],
+        pending: session.user.user_metadata?.lichess ? session.user.user_metadata : null };
     },
+    // Messages for IDs already registered with another email. Empty array = free.
+    async registrationConflicts(email, lichess, chesscom) {
+      return ok(await sb.rpc('registration_conflicts', { p_email: email, p_lichess: lichess, p_chesscom: chesscom })) || [];
+    },
+    // Checks the IDs, then emails a sign-in link. The IDs travel in the sign-in link and are saved by registerMe().
+    async register(r) {
+      const c = await this.registrationConflicts(r.email, r.lichess, r.chesscom);
+      if (c.length) throw new Error(c.join(' '));
+      ok(await sb.auth.signInWithOtp({ email: r.email, options: { emailRedirectTo: location.origin + location.pathname,
+        data: { name: r.name, lichess: r.lichess, chesscom: r.chesscom, telegram: r.telegram || '' } } }));
+    },
+    async registerMe(r) { ok(await sb.rpc('register_me', { p_name: r.name, p_lichess: r.lichess, p_chesscom: r.chesscom, p_telegram: r.telegram || null })); },
+    async listHosts() { return ok(await sb.from('hosts').select('email').order('email')).map(x => x.email); },
+    async addHost(email) { ok(await sb.from('hosts').insert({ email: email.trim().toLowerCase() })); },
+    async removeHost(email) { ok(await sb.from('hosts').delete().eq('email', email)); },
     async signIn(email) {
       ok(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } }));
     },
@@ -148,7 +164,7 @@ export async function supabaseStore(url, key) {
 
 // ------------------------------------------------------------------ Demo (browser only)
 
-const KEY = 'spl-desk-demo-v6';
+const KEY = 'spl-desk-demo-v7';
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2));
 const NAMES = ['Aarav', 'Vihaan', 'Ishaan', 'Kabir', 'Rohan', 'Arjun', 'Meera', 'Ananya', 'Diya', 'Kavya', 'Nikhil', 'Pranav',
   'Sneha', 'Tanvi', 'Rahul', 'Siddharth', 'Neha', 'Pooja', 'Varun', 'Aditi', 'Karan', 'Riya', 'Manav', 'Isha', 'Dev', 'Nisha',
@@ -160,7 +176,7 @@ const TEAMS_2 = ['Knight Riders', 'Bishop Pair', 'Open File', 'Queen Side', 'Bac
 function rng(seed) { return () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }; }
 
 function demoSeed() {
-  const db = { people: [], contacts: [], seasons: [], teams: [], season_players: [], rounds: [], fixtures: [], lineups: [],
+  const db = { hosts: ['host@example.com'], people: [], contacts: [], seasons: [], teams: [], season_players: [], rounds: [], fixtures: [], lineups: [],
     substitutions: [], slots: [], results: [], bonus: [] };
   NAMES.forEach((n, k) => {
     const id = uid();
@@ -274,6 +290,34 @@ export function demoStore() {
     async signOut() { actAs = 'guest'; save(); },
     onAuth() {},
     reset() { db = demoSeed(); save(); },
+    // Same checks as registration_conflicts() in the database.
+    async registrationConflicts(email, lichess, chesscom) {
+      const em = email.trim().toLowerCase(), li = lichess.trim().toLowerCase(), cc = chesscom.trim().toLowerCase(), m = [];
+      const owner = p => p && db.contacts.find(c => c.person_id === p.id)?.email;
+      const pl = db.people.find(p => p.lichess === li), pc = db.people.find(p => p.chesscom === cc);
+      if (owner(pl) && owner(pl) !== em) m.push(`The Lichess ID "${li}" is already registered with another email address.`);
+      if (owner(pc) && owner(pc) !== em) m.push(`The Chess.com ID "${cc}" is already registered with another email address.`);
+      if (!m.length && pl && pc && pl !== pc) m.push(`The Chess.com ID "${cc}" is already registered to a different player than the Lichess ID "${li}".`);
+      const mine = db.people.find(p => owner(p) === em);
+      if (mine && (mine.lichess !== li || (mine.chesscom && mine.chesscom !== cc))) m.push('This email address is already registered with a different Lichess or Chess.com ID.');
+      return m;
+    },
+    // Demo: registers at once and acts as the new player (no email is sent).
+    async register(r) {
+      const c = await this.registrationConflicts(r.email, r.lichess, r.chesscom);
+      if (c.length) fail(c.join(' '));
+      const em = r.email.trim().toLowerCase(), li = r.lichess.trim().toLowerCase(), cc = r.chesscom.trim().toLowerCase();
+      let p = db.people.find(x => db.contacts.find(k => k.person_id === x.id)?.email === em) || db.people.find(x => x.lichess === li) || db.people.find(x => x.chesscom === cc);
+      if (!p) { p = { id: uid(), name: r.name.trim(), lichess: li, chesscom: cc }; db.people.push(p); } else Object.assign(p, { name: r.name.trim(), lichess: li, chesscom: cc });
+      let k = db.contacts.find(x => x.person_id === p.id);
+      if (!k) { k = { person_id: p.id }; db.contacts.push(k); }
+      k.email = em; if (r.telegram) k.telegram = r.telegram.replace(/^@/, '');
+      actAs = p.id; save();
+    },
+    async registerMe() {},
+    async listHosts() { return [...db.hosts].sort(); },
+    async addHost(email) { needAdmin(); const e = email.trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+$/.test(e)) fail('Enter an email address.'); if (!db.hosts.includes(e)) db.hosts.push(e); save(); },
+    async removeHost(email) { needAdmin(); if (db.hosts.length <= 1) fail('Keep at least one host.'); db.hosts = db.hosts.filter(x => x !== email); save(); },
     async listSeasons() { return [...db.seasons].sort((a, b) => b.created_at.localeCompare(a.created_at)); },
     async loadSeason(id) {
       const season = db.seasons.find(s => s.id === id);

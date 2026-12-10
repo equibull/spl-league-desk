@@ -407,4 +407,42 @@ await anon();
 { let n = 0; try { n = (await q("update seasons set rules='hacked' where id=$1 returning id", [sq])).length; } catch { n = 0; } ok('anon cannot change the rules', n === 0); }
 ok('anyone reads the rules, unchanged', (await q('select rules from seasons where id=$1', [sq]))[0].rules === '## Test\n- Rule one');
 
+// ---- registration (Lichess + Chess.com, one email each) and hosts
+await anon();
+ok('free ids: no conflicts', (await q("select registration_conflicts('new1@x.com','newli','newcc') m"))[0].m.length === 0);
+const NEW = 'new1@x.com';
+await as(NEW);
+await expectOk('register_me new player', "select register_me('New One','NewLi','NewCC','@new_tg')");
+await su();
+{ const r = (await q("select p.lichess, p.chesscom, c.email, c.telegram from people p join person_contacts c on c.person_id=p.id where c.email=$1", [NEW]))[0];
+  ok('registered row stored lower-case', r && r.lichess === 'newli' && r.chesscom === 'newcc' && r.telegram === 'new_tg'); }
+await anon();
+{ const m = (await q("select registration_conflicts('other@x.com','newli','freecc') m"))[0].m;
+  ok('conflict names the Lichess ID only', m.length === 1 && /Lichess ID "newli"/.test(m[0])); }
+{ const m = (await q("select registration_conflicts('other@x.com','freeli','NEWCC') m"))[0].m;
+  ok('conflict names the Chess.com ID only', m.length === 1 && /Chess\.com ID "newcc"/.test(m[0])); }
+{ const m = (await q("select registration_conflicts('other@x.com','newli','newcc') m"))[0].m;
+  ok('conflict names both IDs', m.length === 2); }
+await as('other@x.com');
+await expectErr('register_me with a taken Lichess ID fails', "select register_me('Other','newli','othercc')", [], /Lichess ID "newli" is already registered/);
+await expectErr('register_me with a taken Chess.com ID fails', "select register_me('Other','otherli','newcc')", [], /Chess\.com ID "newcc" is already registered/);
+await as(NEW);
+await expectErr('same email cannot switch to another Lichess ID', "select register_me('New One','anotherli','newcc')", [], /email address is already registered/);
+// roster entry without email can be claimed by its player
+await su();
+await db.exec("insert into people (name, lichess) values ('Roster Only','rosteronly')");
+await as('claim@x.com');
+await expectOk('player claims a roster entry without email', "select register_me('Roster Only','rosteronly','rostercc')");
+await su();
+ok('claimed entry keeps one people row', (await q("select count(*)::int c from people where lichess='rosteronly'"))[0].c === 1);
+await anon();
+await expectErr('anon cannot call register_me', "select register_me('X','xli','xcc')", [], /permission denied/);
+// hosts
+await as(HOST);
+await expectOk('host adds a host', "insert into hosts values ('second@x.com')");
+await expectOk('host removes a host', "delete from hosts where email='second@x.com'");
+await expectErr('last host cannot be removed', 'delete from hosts where email=$1', [HOST], /Keep at least one host/);
+await as(NEW);
+{ let n = 0; try { n = (await q("insert into hosts values ('me@x.com') returning email")).length; } catch { n = 0; } ok('non-host cannot add a host', n === 0); }
+
 console.log(`\nTOTAL ${pass + fail}  PASS ${pass}  FAIL ${fail}`);

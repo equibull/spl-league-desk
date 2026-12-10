@@ -4,6 +4,9 @@ import { agree, homeWhite } from '../js/rules.js';
 import { parseResults } from './parse.mjs';
 
 const IST_MS = 5.5 * 3600 * 1000;
+const SLOT_HOURS = [9, 12, 15, 18, 21]; // scheduled run hours, IST
+const REMIND_MIN = 180;
+const pts = n => (n % 1 ? n.toFixed(1) : String(n));
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -106,10 +109,12 @@ export function decide(d) {
       });
   }
 
-  // 2. reminders
+  // 2. scorecard and reminders. Playing days, plus the morning after day 2 (scorecard only, when this run recorded results).
   const now = ist(d.now.getTime());
   const dayNum = now.date === round.day1 ? 1 : now.date === round.day2 ? 2 : 0;
-  if (!dayNum) return { actions };
+  const dayAfter = now.date === ist(Date.parse(round.day2 + 'T00:00:00Z') + 24 * 3600 * 1000).date;
+  const recorded = actions.some(a => a.type === 'result');
+  if (!dayNum && !(dayAfter && recorded)) return { actions };
   const slotMap = new Map();
   for (const s of d.slots || []) {
     const k = s.fixture_id + '|' + s.board;
@@ -121,15 +126,24 @@ export function decide(d) {
     return a.ok ? a : null;
   };
 
-  const sumKey = `summary:${season.id}:${round.round}:${now.date}`;
-  if (!sent.has(sumKey) && now.min >= 9 * 60) {
-    const out = [`Round ${rn}, day ${dayNum} of 2 (${prettyDate(now.date)})`];
+  // Scorecard slot = latest scheduled hour (09, 12, 15, 18, 21 IST) that has started.
+  const slotHour = [...SLOT_HOURS].reverse().find(h => now.min >= h * 60);
+  const sumKey = slotHour === undefined ? null : `summary:${season.id}:${round.round}:${now.date}:${String(slotHour).padStart(2, '0')}`;
+  if (sumKey && !sent.has(sumKey)) {
+    const out = [dayNum
+      ? `Round ${rn} scorecard, day ${dayNum} of 2 (${prettyDate(now.date)}, ${String(slotHour).padStart(2, '0')}:00 IST)`
+      : `Round ${rn} scorecard, results recorded after day 2 (${prettyDate(now.date)})`];
     for (const f of [...d.fixtures].sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0))) {
       const ps = pairings.filter(p => p.fixtureId === f.id);
       const hn = d.teams.find(t => t.id === f.home_team)?.name || '?';
       const an = d.teams.find(t => t.id === f.away_team)?.name || '?';
-      out.push('', ps.length < 4 ? `${hn} v ${an}: lineups pending` : `${hn} v ${an}`);
-      if (ps.length < 4) continue;
+      if (ps.length < 4) { out.push('', `${hn} v ${an}: lineups pending`); continue; }
+      let hs = 0, as = 0;
+      for (const p of ps) {
+        const res = results.get(pk(p));
+        if (res === 'H') hs += 1; else if (res === 'A') as += 1; else if (res === 'D') { hs += 0.5; as += 0.5; }
+      }
+      out.push('', `${hn} ${pts(hs)}–${pts(as)} ${an}`);
       for (const p of ps) {
         const res = results.get(pk(p));
         let st;
@@ -142,24 +156,26 @@ export function decide(d) {
         out.push(`B${p.board + 1} ${mention(p.home)} (${w[0]}) v ${mention(p.away)} (${w[1]}) · ${st}`);
       }
     }
-    out.push('', 'Post results here as: lichessname 1-0 lichessname');
+    if (dayNum) out.push('', 'Post results here as: lichessname 1-0 lichessname');
     const parts = chunk(out.join('\n'));
     parts.forEach((text, i) => actions.push({ type: 'send', text, logKeys: i === parts.length - 1 ? [sumKey] : undefined }));
   }
 
+  // Reminders: agreed start within the next 3 hours, no result yet, once per game.
+  if (!dayNum) return { actions };
   const soon = [], keys = [];
   for (const p of pairings) {
-    const key = `soon:${p.fixtureId}:${p.board}`;
+    const key = `remind:${p.fixtureId}:${p.board}`;
     if (sent.has(key) || results.get(pk(p))) continue;
     const a = agreed(p);
     if (!a || a.day !== dayNum) continue;
     const [h, mi] = a.at.split(':').map(Number);
     const diff = h * 60 + mi - now.min;
-    if (diff < 0 || diff > 70) continue;
-    soon.push(`B${p.board + 1} ${mention(p.home)} v ${mention(p.away)} (${p.homeTeam} v ${p.awayTeam}) · ${a.at}`);
+    if (diff < 0 || diff > REMIND_MIN) continue;
+    soon.push(`B${p.board + 1} ${mention(p.home)} v ${mention(p.away)} (${p.homeTeam} v ${p.awayTeam}) · ${a.at} IST`);
     keys.push(key);
   }
-  if (soon.length) actions.push({ type: 'send', text: 'Starting within the hour:\n' + soon.join('\n'), logKeys: keys });
+  if (soon.length) actions.push({ type: 'send', text: 'Starting within 3 hours:\n' + soon.join('\n'), logKeys: keys });
   return { actions };
 }
 
@@ -232,7 +248,7 @@ async function main() {
   }
   const logRows = [
     ...(await rest(`bot_log?key=like.${encodeURIComponent(`summary:${season.id}:${round.round}:`)}*&select=key`)),
-    ...(await rest('bot_log?key=like.soon:*&select=key')),
+    ...(await rest(`bot_log?key=like.${encodeURIComponent(`remind:`)}*&select=key`)),
   ];
 
   const { actions } = decide({
