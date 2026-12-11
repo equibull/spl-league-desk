@@ -28,6 +28,30 @@ Rules: `js/rules.js` (lineups, scoring, standings, slots). Permissions and locks
 - A completed season cannot be deleted.
 - **Setup → Copy roster from that season** fills the roster box from an earlier season. **Download season backup (JSON)** saves a full copy of a season.
 
+## Mock rounds
+
+Before the league starts, the hosts run practice rounds, normally 2.
+
+- The host adds them on **Setup → Mock rounds** (**Add mock round N**). Teams are paired at random. The host sets the two playing days and colour codes as for league rounds.
+- Mock rounds show as dashed chips **M1**, **M2** before **R1** on the Fixtures, My games and Captain tabs.
+- Taking part is optional. A captain may field 1 to 4 players from any pots. A board with no player on either side has no game.
+- Captains and players can use mock rounds while the season is upcoming.
+- The deadline, reveal, time slots, results cutoff, round close and Telegram bot work as in the league.
+- Mock rounds never count in the league table, board coverage, the Joker and 3 C/D sequence, late penalties or the substitution limit. Mock substitutions have no limit and may cross pool groups.
+- The **Mock rounds** tab shows each mock match score and a mock table from mock results only. Board points of matches in play count at once; win, draw or loss counts when the match is finished.
+- **Start season** closes all mock rounds.
+- In the database, Mock round 1 is round -100, Mock round 2 is round -99.
+
+## Hosts
+
+- Hosts add and remove hosts on the Seasons tab. At least one host remains.
+- A permanent host (`hosts.permanent = true`) cannot be removed in the app. Only the database owner can add, change or remove one, in the Supabase SQL Editor:
+  ```sql
+  insert into hosts (email, permanent) values ('name@example.com', true)
+    on conflict (email) do update set permanent = true;
+  ```
+  To remove one: `update hosts set permanent = false where email = '...';` then delete the row.
+
 ## Telegram bot
 
 The bot works only in the league's Telegram group. It runs 5 times a day, at 09:00, 12:00, 15:00, 18:00 and 21:00 IST, as a GitHub Actions job (`bot/bot.mjs`).
@@ -69,7 +93,7 @@ Use a shared hosts' email address for every account, not a personal one.
 ### 1. Supabase
 
 1. Create a project at https://supabase.com (free plan). Region: Mumbai (`ap-south-1`).
-2. Open **SQL Editor**, paste all of `supabase/schema.sql`, and run it.
+2. Open **SQL Editor**, paste all of `supabase/schema.sql`, and run it. A project that already has an older schema runs only the new files in `supabase/migrations/`, in number order.
 3. In the SQL Editor, add each host's sign-in email:
    ```sql
    insert into hosts (email) values ('hosts-email@example.com');
@@ -125,9 +149,10 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
    `team, player, lichess username, pot (A–D), email, c, @telegram` — `c` marks the captain.
 4. **Import roster**. Each team needs 6 players: 3 A/B and 3 C/D. The number of teams must be even.
 5. **Generate fixtures**. Set the two playing days of each round, and each match's colour code from the colour table.
-6. **Start season**. This completes the season in progress. Captains and players can now sign in with the email in the roster.
-7. After each round: **Fixtures → Close Round N**.
-8. After the last round and the bonus places: **Complete season**.
+6. Optional: **Add mock round 1** and **Add mock round 2**, set their playing days, and announce them. Captains and players can now sign in and play them.
+7. **Start season**. It closes the mock rounds. This completes the season in progress. Captains and players can now sign in with the email in the roster.
+8. After each round: **Fixtures → Close Round N**.
+9. After the last round and the bonus places: **Complete season**.
 
 ## Files
 

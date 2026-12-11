@@ -573,3 +573,96 @@ describe('result cutoff', () => {
     assert.equal(resultsOpen(S, 0, Date.UTC(2026, 11, 12, 17, 30)), false);
   });
 });
+
+// ---- mock rounds: buildState splits them off; they never reach the league table
+import { buildState } from '../js/data.js';
+import { MOCK_BASE, mockPairs, roundLabel } from '../js/rules.js';
+
+describe('mock rounds', () => {
+  const rowsFor = () => {
+    const teams = [0, 1, 2, 3].map(t => ({ id: 't' + t, name: 'Team ' + t, captain_id: null }));
+    const players = teams.flatMap((t, ti) => POT_OF.map((pot, k) => ({ team_id: t.id, pot, person: { id: pid(ti, k), name: `P${ti}${k}`, lichess: pid(ti, k) } })));
+    const fixtures = [
+      { id: 'L0', round: 0, slot: 0, home_team: 't0', away_team: 't1', colour: 1 },
+      { id: 'L1', round: 0, slot: 1, home_team: 't2', away_team: 't3', colour: 1 },
+      { id: 'M0', round: MOCK_BASE, slot: 0, home_team: 't0', away_team: 't2', colour: 1 },
+      { id: 'M1', round: MOCK_BASE, slot: 1, home_team: 't1', away_team: 't3', colour: 1 },
+    ];
+    const lu = (f, t, b) => ({ fixture_id: f, team_id: t, boards: b });
+    const lineups = [
+      lu('M0', 't0', [pid(0, 0), pid(0, 1), pid(0, 2), null]),      // 3 players: board 4 has no game
+      lu('M0', 't2', [pid(2, 0), pid(2, 3), pid(2, 1), pid(2, 4)]),
+      lu('L0', 't0', [pid(0, 0), pid(0, 3), pid(0, 1), pid(0, 4)]),
+      lu('L0', 't1', [pid(1, 0), pid(1, 3), pid(1, 1), pid(1, 4)]),
+    ];
+    const results = [0, 1, 2].map(b => ({ fixture_id: 'M0', board: b, outcome: 'H', source: 'app' }))
+      .concat([0, 1, 2, 3].map(b => ({ fixture_id: 'L0', board: b, outcome: 'A', source: 'app' })));
+    return {
+      season: { id: 's', name: 'S', slug: 's', status: 'setup', jokers: 1, cd_swaps: 1, subs: 2, late_penalty: 1, board_points: [4, 3.5, 3, 2.5], bonus_places: [4, 4, 2, 2] },
+      teams, players, fixtures, lineups, results, slots: [], bonus: [], substitutions: [],
+      rounds: [{ round: 0, day1: '2026-12-20', day2: '2026-12-21', closed: false }, { round: MOCK_BASE, day1: '2026-12-12', day2: '2026-12-13', closed: false }],
+      submitted: lineups.map(l => ({ fixture_id: l.fixture_id, team_id: l.team_id, late: true })),
+    };
+  };
+  test('buildState puts mock rounds in S.mock, indexed from 0', () => {
+    const S = buildState(rowsFor());
+    assert.equal(S.fixtures.length, 1);
+    assert.equal(S.mock.fixtures.length, 1);
+    assert.equal(S.mock.isMock, true);
+    assert.equal(S.isMock, false);
+    assert.equal(S.mock.rounds[0].day1, '2026-12-12');
+    assert.equal(S.rounds[0].day1, '2026-12-20');
+    assert.equal(roundLabel(S.mock, 0), 'Mock round 1');
+  });
+  test('mock results do not change the league table', () => {
+    const S = buildState(rowsFor()), t0 = standings(S).find(x => x.name === 'Team 0');
+    assert.equal(t0.P, 1);
+    assert.equal(t0.W, 0);
+    assert.equal(t0.BP, 0);
+  });
+  test('mock lineups are never late', () => {
+    const S = buildState(rowsFor());
+    assert.equal(S.mock.late.size, 0);
+    assert.equal(S.late.size, 2);
+  });
+  test('mock table: a board without a game is left out, so 3 boards finish the match', () => {
+    const S = buildState(rowsFor()), sc = matchScore(S.mock, 0, 0);
+    assert.equal(sc.done, true);
+    assert.equal(sc.h, 10.5);
+    const t0 = standings(S.mock).find(x => x.name === 'Team 0');
+    assert.equal(t0.W, 1);
+    assert.equal(standings(S.mock).find(x => x.name === 'Team 1').P, 0);
+  });
+  test('mock lineup: 1 to 4 players, any pots; no Joker sequence', () => {
+    const S = buildState(rowsFor());
+    assert.equal(validateLineup(S.mock, 0, 0, [pid(0, 0), pid(0, 1), pid(0, 2), '']).ok, true);
+    assert.equal(validateLineup(S.mock, 0, 0, ['', '', '', '']).ok, false);
+    assert.equal(validateLineup(S.mock, 0, 0, [pid(0, 0), pid(0, 0), '', '']).ok, false);
+    assert.equal(validateLineup(S.mock, 0, 0, [pid(1, 0), '', '', '']).ok, false);
+  });
+  test('mock substitution: any pot, no limit', () => {
+    const S = buildState(rowsFor());
+    assert.equal(checkSubstitution(S.mock, 0, 0, 3, pid(0, 5)), null);
+    assert.equal(checkSubstitution(S.mock, 0, 0, 0, pid(0, 1)), 'That player is already in the lineup.');
+  });
+  test('mock round status: open while the season is upcoming, done when closed', () => {
+    const S = buildState(rowsFor());
+    assert.equal(roundStatus(S.mock, 0), 'active');
+    assert.equal(roundStatus(S, 0), 'upcoming');
+    S.mock.rounds[0].closed = true;
+    assert.equal(roundStatus(S.mock, 0), 'done');
+  });
+  test('mockPairs pairs every team once', () => {
+    const p = mockPairs(8);
+    assert.equal(p.length, 4);
+    assert.equal(new Set(p.flatMap(x => [x.h, x.a])).size, 8);
+  });
+});
+test('mock table with live = true counts board points of a match in play', () => {
+  const S = mkS({ n: 4 });
+  S.results = { '0|0': ['H', '', '', ''] };
+  assert.equal(standings(S).find(x => x.i === S.fixtures[0][0].h).BP, 0);
+  const row = standings(S, true).find(x => x.i === S.fixtures[0][0].h);
+  assert.equal(row.BP, 4);
+  assert.equal(row.W, 0);
+});

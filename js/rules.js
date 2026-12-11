@@ -9,6 +9,9 @@
 //   S.results {"r|i": ['H'|'D'|'A'|'X'|'' x4]}
 //   S.slots   {"r|i|b": {h:['','',''], a:['','','']}}
 //   S.bonus   {teamIndex: [place1, place2]}
+//   S.mock    the mock rounds, in the same shape with S.mock.isMock = true (see buildState).
+//             Mock rounds are practice: they never count in standings, coverage, the lineup sequence,
+//             late penalties or the substitution limit. Those functions read the league state only.
 
 export const POTS = 'ABCD';
 export const grp = p => (p && (p.pot === 'A' || p.pot === 'B') ? 'AB' : 'CD');
@@ -84,7 +87,18 @@ export function walk(S, t, over = null, upto = S.fixtures.length) {
 
 export const history = (S, t, upto) => walk(S, t, null, upto);
 
+// Mock round lineup: 1 to 4 players of the team, any pots. An empty board means no game on it.
+function validateMock(S, t, b) {
+  const e = [], f = b.filter(Boolean);
+  if (!f.length) e.push('Pick at least one player.');
+  if (new Set(f).size !== f.length) e.push('The same player is on two boards.');
+  if (f.some(id => S.pm[id]?.t !== t)) e.push('A player on this lineup is not on the team.');
+  const n = e.length ? [] : [`Mock round: ${f.length} of 4 boards filled, any pots. It does not count in the league.`];
+  return { ok: !e.length, e, n, kind: 'mock' };
+}
+
 export function validateLineup(S, t, r, b) {
+  if (S.isMock) return validateMock(S, t, b);
   const e = [], n = [], f = b.filter(Boolean), cfg = S.season.cfg;
   if (f.length < 4) e.push('Pick a player for all 4 boards.');
   if (new Set(f).size !== f.length) e.push('The same player is on two boards.');
@@ -106,6 +120,11 @@ export function validateLineup(S, t, r, b) {
 export function checkSubstitution(S, t, r, board, inId) {
   const L = S.lineups[t + '|' + r];
   if (!L) return 'There is no lineup to change.';
+  if (S.isMock) { // no limit, no pool rule
+    if (board == null || board < 0 || board > 3) return 'Pick a board.';
+    if (!inId || S.pm[inId]?.t !== t) return 'Pick a replacement from your team.';
+    return L.b.includes(inId) ? 'That player is already in the lineup.' : null;
+  }
   if (subsUsed(S, t) >= S.season.cfg.subs) return 'No substitutions left in the league phase.';
   if (board == null || board < 0 || board > 3) return 'Pick a board.';
   if (!inId || S.pm[inId]?.t !== t) return 'Pick a replacement from your team.';
@@ -126,7 +145,11 @@ export function matchScore(S, r, i) {
   const f = S.fixtures[r]?.[i], sub = S.submitted;
   const both = !!f && (sub ? sub.has(f.h + '|' + r) && sub.has(f.a + '|' + r) : !!(S.lineups[f.h + '|' + r] && S.lineups[f.a + '|' + r]));
   const bp = S.season.bp, closed = roundClosed(S, r) && both;
-  const res = [0, 1, 2, 3].map(b => (S.results[r + '|' + i] || [])[b] || (closed ? 'X' : ''));
+  // Mock rounds: a board with an empty side has no game and is left out.
+  const Lh = f && S.lineups[f.h + '|' + r], La = f && S.lineups[f.a + '|' + r];
+  const noGame = b => !!(S.isMock && Lh && La && (!Lh.b[b] || !La.b[b]));
+  const games = [0, 1, 2, 3].filter(b => !noGame(b)).length;
+  const res = [0, 1, 2, 3].map(b => (noGame(b) ? '' : (S.results[r + '|' + i] || [])[b] || (closed ? 'X' : '')));
   let h = 0, a = 0, n = 0;
   res.forEach((x, b) => {
     if (!x) return;
@@ -135,17 +158,18 @@ export function matchScore(S, r, i) {
     else if (x === 'A') a += bp[b];
     else if (x === 'D') { h += bp[b] / 2; a += bp[b] / 2; }
   });
-  return { h, a, done: n === 4 };
+  return { h, a, done: games > 0 && n === games };
 }
 
-export function standings(S) {
+// live = true (mock table): board points of matches still in play count too; W/D/L only when a match is finished.
+export function standings(S, live = false) {
   const rows = S.teams.map((t, i) => {
     const bn = S.bonus[i] || [];
     return { i, name: t.name, P: 0, W: 0, D: 0, L: 0, BP: 0, bonus: bonusPts(S, +bn[0]) + bonusPts(S, +bn[1]), late: lateCount(S, i) };
   });
   S.fixtures.forEach((m, r) => m.forEach((f, i) => {
     const s = matchScore(S, r, i);
-    if (!s.done) return;
+    if (!s.done) { if (live) { rows[f.h].BP += s.h; rows[f.a].BP += s.a; rows[f.h].live = rows[f.a].live = true; } return; }
     const H = rows[f.h], A = rows[f.a];
     H.P++; A.P++; H.BP += s.h; A.BP += s.a;
     if (s.h > s.a) { H.W++; A.L++; } else if (s.h < s.a) { A.W++; H.L++; } else { H.D++; A.D++; }
@@ -245,8 +269,13 @@ export function resultsCloseAt(S, r) {
 export const resultsOpen = (S, r, now = Date.now()) => { const t = resultsCloseAt(S, r); return !t || now < t.getTime(); };
 
 // Round status: 'done' (host closed it, or the season is completed), 'active' (first open round), 'upcoming'.
+// Mock rounds run while the season is upcoming; start_season() closes them.
 export function roundStatus(S, r) {
   if (S.season.status === 'completed') return 'done';
+  if (S.isMock) {
+    if (S.rounds[r]?.closed) return 'done';
+    return r === S.fixtures.findIndex((_, k) => !S.rounds[k]?.closed) ? 'active' : 'upcoming';
+  }
   if (S.season.status === 'setup') return 'upcoming';
   if (S.rounds[r]?.closed) return 'done';
   const first = S.fixtures.findIndex((_, k) => !S.rounds[k]?.closed);
@@ -289,6 +318,21 @@ export function validateRoster(rows) {
     if (ps.filter(p => p.captain).length > 1) return `${name} has more than one captain.`;
   }
   return null;
+}
+
+// Mock round m (0-based) is stored as round m - 100 in the database, so it sorts before league round 0.
+export const MOCK_BASE = -100;
+export const dbRound = (S, r) => (S.isMock ? r + MOCK_BASE : r);
+export const roundLabel = (S, r) => (S.isMock ? `Mock round ${r + 1}` : `Round ${r + 1}`);
+export const roundShort = (S, r) => (S.isMock ? `M${r + 1}` : `R${r + 1}`);
+
+// Pairs teams for a mock round: a shuffled order, then 1 v 2, 3 v 4, ... rnd = random function.
+export function mockPairs(n, rnd = Math.random) {
+  const o = [...Array(n).keys()];
+  for (let k = n - 1; k > 0; k--) { const j = Math.floor(rnd() * (k + 1)); [o[k], o[j]] = [o[j], o[k]]; }
+  const out = [];
+  for (let k = 0; k + 1 < n; k += 2) out.push({ h: o[k], a: o[k + 1] });
+  return out;
 }
 
 export const fmt = x => (x % 1 ? x.toFixed(1) : String(x));

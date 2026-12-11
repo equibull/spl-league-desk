@@ -126,3 +126,8 @@ ul.rules li { margin: .25em 0; }
 textarea.rulesed { width: 100%; font: 15px/1.5 Inter, sans-serif; }
 .rulesdoc p { max-width: 72ch; }
 ul.hosts { padding-left: 20px; line-height: 2; }
+
+/* Mock rounds: dashed chips, and a gap before the league rounds. */
+.chips button.mock { border-style: dashed; border-width: 2px; }
+.chips button.mock + button:not(.mock) { margin-left: 14px; }
+.mocknote { border-left: 3px dashed var(--wood); padding-left: 10px; }

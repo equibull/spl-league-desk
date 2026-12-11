@@ -24,9 +24,14 @@ const prettyDate = s => {
 
 export const scoreText = o => ({ H: '1–0', A: '0–1', D: '½–½', X: 'void' })[o] || o;
 
-export function activeRound(rounds) {
-  return [...rounds].sort((a, b) => a.round - b.round).find(r => !r.closed) || null;
+// First open round. A season in progress: any round (mock rounds are closed when it starts).
+// An upcoming season ('setup'): mock rounds only (round < 0).
+export function activeRound(rounds, status = 'active') {
+  return [...rounds].sort((a, b) => a.round - b.round).find(r => !r.closed && (status === 'active' || r.round < 0)) || null;
 }
+
+// Mock round m is stored as round m - 101 (Mock round 1 = -100).
+export const roundName = n => (n < 0 ? `Mock round ${n + 101}` : `Round ${n + 1}`);
 
 export function buildPairings({ fixtures, teams, lineups, people, contacts }) {
   const T = new Map(teams.map(t => [t.id, t]));
@@ -72,9 +77,10 @@ function chunk(text, max = 3800) {
 export function decide(d) {
   const actions = [];
   const { season, round } = d;
-  if (!season || season.status !== 'active' || !round || round.closed) return { actions };
+  if (!season || !round || round.closed) return { actions };
+  if (!(season.status === 'active' || (season.status === 'setup' && round.round < 0))) return { actions };
   const sent = new Set(d.sent || []);
-  const rn = round.round + 1;
+  const rn = roundName(round.round);
   const pairings = buildPairings(d);
   const results = new Map((d.results || []).map(r => [r.fixture_id + '|' + r.board, r.outcome]));
   const pk = p => p.fixtureId + '|' + p.board;
@@ -99,13 +105,13 @@ export function decide(d) {
         type: 'result',
         row: { fixture_id: r.fixtureId, board: r.board, outcome: r.outcome, game_url: null, source: 'telegram', note: m.text.slice(0, 200), reported_by: null },
       });
-      lines.push(`Recorded: Round ${rn}, ${p.homeTeam} v ${p.awayTeam}, B${r.board + 1}: ${p.home.name} ${scoreText(r.outcome)} ${p.away.name}`);
+      lines.push(`Recorded: ${rn}, ${p.homeTeam} v ${p.awayTeam}, B${r.board + 1}: ${p.home.name} ${scoreText(r.outcome)} ${p.away.name}`);
     }
     if (lines.length) actions.push({ type: 'send', text: lines.join('\n'), replyTo: m.message_id });
     else if (!parsed.results.length && parsed.looksLikeResult)
       actions.push({
         type: 'send', replyTo: m.message_id,
-        text: `I could not match this to a Round ${rn} pairing. Post: <your lichess name> 1-0 <opponent lichess name> (or 0-1, ½-½).`,
+        text: `I could not match this to a ${rn} pairing. Post: <your lichess name> 1-0 <opponent lichess name> (or 0-1, ½-½).`,
       });
   }
 
@@ -131,13 +137,14 @@ export function decide(d) {
   const sumKey = slotHour === undefined ? null : `summary:${season.id}:${round.round}:${now.date}:${String(slotHour).padStart(2, '0')}`;
   if (sumKey && !sent.has(sumKey)) {
     const out = [dayNum
-      ? `Round ${rn} scorecard, day ${dayNum} of 2 (${prettyDate(now.date)}, ${String(slotHour).padStart(2, '0')}:00 IST)`
-      : `Round ${rn} scorecard, results recorded after day 2 (${prettyDate(now.date)})`];
+      ? `${rn} scorecard, day ${dayNum} of 2 (${prettyDate(now.date)}, ${String(slotHour).padStart(2, '0')}:00 IST)`
+      : `${rn} scorecard, results recorded after day 2 (${prettyDate(now.date)})`];
     for (const f of [...d.fixtures].sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0))) {
       const ps = pairings.filter(p => p.fixtureId === f.id);
       const hn = d.teams.find(t => t.id === f.home_team)?.name || '?';
       const an = d.teams.find(t => t.id === f.away_team)?.name || '?';
-      if (ps.length < 4) { out.push('', `${hn} v ${an}: lineups pending`); continue; }
+      const both = [f.home_team, f.away_team].every(t => (d.lineups || []).some(l => l.fixture_id === f.id && l.team_id === t));
+      if (!both || !ps.length) { out.push('', `${hn} v ${an}: ${round.round < 0 && both ? 'no games' : 'lineups pending'}`); continue; }
       let hs = 0, as = 0;
       for (const p of ps) {
         const res = results.get(pk(p));
@@ -223,9 +230,12 @@ async function main() {
     await rest('bot_state?on_conflict=key', { method: 'POST', prefer: 'resolution=merge-duplicates', body: { key: 'telegram_offset', value: { offset: newOffset } } });
   };
 
-  const season = (await rest('seasons?status=eq.active&select=id,name,status&limit=1'))[0];
-  const rounds = season ? await rest(`rounds?season_id=eq.${season.id}&select=*&order=round.asc`) : [];
-  const round = activeRound(rounds);
+  // The season in progress first; otherwise an upcoming season that is playing a mock round.
+  let season = null, round = null;
+  for (const s of await rest('seasons?status=in.(active,setup)&select=id,name,status&order=status.asc,created_at.desc')) {
+    const r = activeRound(await rest(`rounds?season_id=eq.${s.id}&select=*&order=round.asc`), s.status);
+    if (r) { season = s; round = r; break; }
+  }
   if (!season || !round) { await saveOffset(); console.log('No active round.'); return; }
 
   const fixtures = await rest(`fixtures?season_id=eq.${season.id}&round=eq.${round.round}&select=*&order=slot.asc`);

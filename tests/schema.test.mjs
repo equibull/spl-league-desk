@@ -445,4 +445,71 @@ await expectErr('last host cannot be removed', 'delete from hosts where email=$1
 await as(NEW);
 { let n = 0; try { n = (await q("insert into hosts values ('me@x.com') returning email")).length; } catch { n = 0; } ok('non-host cannot add a host', n === 0); }
 
+// ---- mock rounds (practice before the league; optional; never counted)
+await as(HOST);
+await db.exec("insert into seasons (name, slug) values ('SM','sm')");
+const sm = (await q("select id from seasons where slug='sm'"))[0].id;
+await expectOk('import_roster sm', 'select import_roster($1,$2::jsonb)', [sm, JSON.stringify(rows.map(r => ({ ...r, team: 'Mock ' + r.team.split(' ')[1] })))]);
+const tm = await q("select id, name from teams where season_id=$1 order by name", [sm]);
+const mp = async (t, k) => pid(`u${tm[t].name.split(' ')[1]}_${k}`);
+const capM = t => `p${tm[t].name.split(' ')[1]}_1@x.com`;
+await db.query("insert into rounds (season_id, round, day1, day2) values ($1,-100,current_date + 2,current_date + 3), ($1,0,current_date + 9,current_date + 10)", [sm]);
+await db.query('insert into fixtures (season_id,round,slot,home_team,away_team) values ($1,-100,0,$2,$3), ($1,0,0,$2,$3)', [sm, tm[0].id, tm[1].id]);
+await expectErr('rounds below -100 are rejected', 'insert into rounds (season_id, round) values ($1,-101)', [sm], /check/);
+const mfx = (await q('select id from fixtures where season_id=$1 and round=-100', [sm]))[0].id;
+const lfx = (await q('select id from fixtures where season_id=$1 and round=0', [sm]))[0].id;
+const m0 = [await mp(0, 1), await mp(0, 2), await mp(0, 3), null];          // 3 A/B and an empty board
+await as(capM(0));
+await expectOk('captain sends a mock lineup while the season is upcoming (3 players, any pots)', 'select submit_lineup($1,$2,$3::uuid[])', [mfx, tm[0].id, m0]);
+await expectErr('captain cannot send a league lineup while the season is upcoming', 'select submit_lineup($1,$2,$3::uuid[])', [lfx, tm[0].id, [await mp(0, 1), await mp(0, 4), await mp(0, 2), await mp(0, 5)]], /not being played/);
+await expectErr('mock lineup needs at least one player', 'select submit_lineup($1,$2,$3::uuid[])', [mfx, tm[0].id, [null, null, null, null]], /at least one player/);
+await expectErr('mock lineup rejects a player twice', 'select submit_lineup($1,$2,$3::uuid[])', [mfx, tm[0].id, [await mp(0, 1), await mp(0, 1), null, null]], /two boards/);
+await expectErr('captain cannot send a short league lineup', 'select submit_lineup($1,$2,$3::uuid[])', [lfx, tm[0].id, [await mp(0, 1), null, null, null]], /not being played|all 4 boards/);
+await su();
+await db.query('update rounds set day1 = current_date, day2 = current_date + 1 where season_id=$1 and round=-100', [sm]);
+await as(capM(1));
+await expectOk('opponent sends a mock lineup after the deadline', 'select submit_lineup($1,$2,$3::uuid[])', [mfx, tm[1].id, [await mp(1, 4), await mp(1, 5), await mp(1, 6), await mp(1, 1)]]);
+await su();
+ok('a mock lineup after the deadline is not late', (await q('select count(*)::int c from submitted_lineups($1) where late', [sm]))[0].c === 0);
+await as(capM(0));
+await expectErr('after the deadline a mock lineup changes only by substitution', 'select submit_lineup($1,$2,$3::uuid[])', [mfx, tm[0].id, m0], /Use a substitution/);
+await expectOk('mock substitution fills the empty board with a C/D player', 'select make_substitution($1,$2,3,$3)', [mfx, tm[0].id, await mp(0, 4)]);
+await expectOk('mock substitution across pool groups (A for D)', 'select make_substitution($1,$2,3,$3)', [mfx, tm[0].id, await mp(0, 5)]);
+await expectOk('third mock substitution: no limit in mock rounds', 'select make_substitution($1,$2,0,$3)', [mfx, tm[0].id, await mp(0, 6)]);
+await as(capM(1));
+await expectOk('opponent mock substitution on board 4', 'select make_substitution($1,$2,3,$3)', [mfx, tm[1].id, await mp(1, 2)]);
+await su();
+await db.query('update lineups set boards[2] = null where fixture_id=$1 and team_id=$2', [mfx, tm[1].id]);
+await as(capM(1));
+await expectErr('slots on an empty board are rejected', "select set_slots($1,$2,1,'{\"1 18:00\"}'::text[])", [mfx, tm[1].id], /Nobody plays/);
+await expectOk('slots on a played mock board', "select set_slots($1,$2,0,'{\"1 18:00\"}'::text[])", [mfx, tm[1].id]);
+await expectErr('no result on a board without a game', "select report_result($1,1,'H')", [mfx], /no game on this board/);
+await expectOk('captain records a mock result', "select report_result($1,0,'A')", [mfx]);
+await su();
+ok('league substitution count ignores mock substitutions',
+  (await q('select count(*)::int c from substitutions x join fixtures f on f.id=x.fixture_id where x.team_id=$1 and f.round >= 0', [tm[0].id]))[0].c === 0
+  && (await q('select count(*)::int c from substitutions where team_id=$1', [tm[0].id]))[0].c === 3);
+ok('lineup_sequence_error ignores the mock 3 A/B lineup', (await q('select lineup_sequence_error($1) e', [tm[0].id]))[0].e === null);
+await as(HOST);
+await expectOk('start_season sm (mock rounds need no league days)', 'select start_season($1)', [sm]);
+await su();
+ok('start_season closes the mock rounds', (await q('select closed from rounds where season_id=$1 and round=-100', [sm]))[0].closed === true);
+await as(capM(1));
+await expectErr('after the start, a closed mock round is locked', "select report_result($1,0,'H')", [mfx], /completed/);
+
+// ---- permanent hosts
+await su();
+await db.exec("insert into hosts (email, permanent) values ('perm@x.com', true)");
+await as(HOST);
+await expectErr('a host cannot remove a permanent host', "delete from hosts where email='perm@x.com'", [], /permanent host/);
+await expectErr('a host cannot add a permanent host', "insert into hosts (email, permanent) values ('p2@x.com', true)", [], /database owner/);
+await expectErr('a host cannot make a host permanent', "update hosts set permanent = true where email=$1", [HOST], /database owner/);
+await expectErr('a host cannot unset permanent', "update hosts set permanent = false where email='perm@x.com'", [], /database owner/);
+await as('perm@x.com');
+ok('a permanent host is a host', (await q('select is_admin() a'))[0].a === true);
+await su();
+await expectErr('even the owner cannot delete a permanent host directly', "delete from hosts where email='perm@x.com'", [], /permanent host/);
+await expectOk('the owner unsets permanent', "update hosts set permanent = false where email='perm@x.com'");
+await expectOk('then removes the host', "delete from hosts where email='perm@x.com'");
+
 console.log(`\nTOTAL ${pass + fail}  PASS ${pass}  FAIL ${fail}`);

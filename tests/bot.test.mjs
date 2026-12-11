@@ -284,3 +284,27 @@ test('reminder: one message per run, not repeated for the same game', () => {
   assert.equal(b.length, 1);
   assert.deepEqual(b[0].logKeys, [`remind:${F1}:1`]);
 });
+
+// ---- mock rounds
+import { activeRound } from '../bot/bot.mjs';
+test('activeRound: upcoming season uses mock rounds only', () => {
+  const rounds = [{ round: 0, closed: false }, { round: -100, closed: true }, { round: -99, closed: false }];
+  assert.equal(activeRound(rounds, 'setup').round, -99);
+  assert.equal(activeRound([{ round: 0, closed: false }], 'setup'), null);
+  assert.equal(activeRound(rounds, 'active').round, -99);
+});
+test('mock round in an upcoming season: scorecard says Mock round 1; empty boards are skipped', () => {
+  const d = base();
+  d.season.status = 'setup';
+  d.round.round = -100;
+  d.lineups[0].boards = ['h0', 'h1', 'h2', null];
+  const t = decide(d).actions.find(a => a.type === 'send').text;
+  assert.match(t, /^Mock round 1 scorecard/);
+  assert.doesNotMatch(t, /B4 /);
+  assert.match(t, /B1 @aaravt/);
+});
+test('league round of an upcoming season: no actions', () => {
+  const d = base();
+  d.season.status = 'setup';
+  assert.deepEqual(decide(d).actions, []);
+});
