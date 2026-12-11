@@ -3,4 +3,4 @@ node_modules/
 *.local
 .claude/settings.local.json
 .claude/
-HANDOFF.md
+HANDOFF*.md
