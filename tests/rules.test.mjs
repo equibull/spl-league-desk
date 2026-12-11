@@ -452,9 +452,10 @@ describe('parseRoster / validateRoster', () => {
     assert.equal(r.error, null);
     assert.equal(r.rows.length, 48);
   });
-  test('odd team count rejected', () => {
-    assert.match(parseRoster(lines(7)).error, /even number of teams/);
-    assert.match(parseRoster(lines(3)).error, /even number of teams/);
+  test('odd team count accepted from 4 teams (byes); fewer than 4 rejected', () => {
+    assert.equal(parseRoster(lines(7)).error, null);
+    assert.equal(parseRoster(lines(5)).error, null);
+    assert.match(parseRoster(lines(3)).error, /at least 4 teams/);
   });
   test('wrong A/B split rejected', () => {
     const r = parseRoster(lines(8, (row, t, k) => { if (t === 2 && k === 0) row[3] = 'C'; }));

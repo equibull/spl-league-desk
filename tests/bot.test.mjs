@@ -196,7 +196,7 @@ test('scorecard: lineups pending, times, played results and match score', () => 
   ];
   e.results = [{ fixture_id: F1, board: 1, outcome: 'D' }, { fixture_id: F1, board: 3, outcome: 'H' }];
   const t = decide(e).actions[0].text;
-  assert.match(t, /Rook Lift 1\.5–0\.5 Pawn Storm/);
+  assert.match(t, /Rook Lift 4\.25–1\.75 Pawn Storm/); // B2 draw 1.75 each, B4 win 2.5
   assert.match(t, /B1 .* · 20:10 today/);
   assert.match(t, /B2 .* · played: ½–½/);
   assert.match(t, /B3 .* · day 2 at 19:30/);
@@ -212,7 +212,7 @@ test('scorecard: morning after day 2 posts only when results were recorded', () 
   const a = decide(d).actions;
   assert.deepEqual(a.map(x => x.type), ['result', 'send', 'send']);
   assert.match(a[2].text, /^Round 1 scorecard, results recorded after day 2/);
-  assert.match(a[2].text, /Rook Lift 1–0 Pawn Storm/);
+  assert.match(a[2].text, /Rook Lift 4–0 Pawn Storm/);
   assert.deepEqual(a[2].logKeys, [K('2026-12-15', '09')]);
   d.updates = [upd(2, '2026-12-14T17:40:00Z', 'aarav99 1-0 nehaq')]; // after 23:00 cutoff
   assert.equal(decide(d).actions.length, 0);
@@ -307,4 +307,34 @@ test('league round of an upcoming season: no actions', () => {
   const d = base();
   d.season.status = 'setup';
   assert.deepEqual(decide(d).actions, []);
+});
+
+test('scorecard: names the resting team (odd number of teams) and handles 6-board lineups', () => {
+  const d = base();
+  d.now = new Date('2026-12-13T03:30:00Z');
+  d.allTeams = [...d.teams, { id: 't3', name: 'Castle Crew' }];
+  assert.match(decide(d).actions[0].text, /\n\nRests: Castle Crew\n\nPost results here/);
+  const d6 = base();
+  d6.now = new Date('2026-12-13T03:30:00Z');
+  d6.people = [...people, { id: 'h4', name: 'Eli', lichess: 'eli_e' }, { id: 'h5', name: 'Finn', lichess: 'finn_f' }, { id: 'a4', name: 'Rui', lichess: 'rui_r' }, { id: 'a5', name: 'Sol', lichess: 'sol_s' }];
+  d6.lineups = [{ fixture_id: F1, team_id: T1, boards: ['h0', 'h1', 'h2', 'h3', 'h4', 'h5'] }, { fixture_id: F1, team_id: T2, boards: ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'] }];
+  const t = decide(d6).actions[0].text;
+  assert.match(t, /B6 Finn \(W\) v Sol \(B\)/);
+  assert.match(t, /B5 Eli \(B\) v Rui \(W\)/);
+  assert.doesNotMatch(t, /Rests:/);
+});
+
+test('scorecard: match score in board points, not games (same as the app)', () => {
+  const d = base();
+  d.now = new Date('2026-12-13T03:30:00Z');
+  d.results = [{ fixture_id: F1, board: 0, outcome: 'A' }, { fixture_id: F1, board: 1, outcome: 'H' },
+    { fixture_id: F1, board: 2, outcome: 'D' }, { fixture_id: F1, board: 3, outcome: 'D' }];
+  assert.match(decide(d).actions[0].text, /Rook Lift 6\.25–6\.75 Pawn Storm/); // 2–2 in games
+  const s = base();
+  s.now = d.now; s.results = d.results; s.season.board_points = [5, 4, 3, 2];
+  assert.match(decide(s).actions[0].text, /Rook Lift 6\.5–7\.5 Pawn Storm/); // the season's own points
+  const p = base();
+  p.now = d.now; p.round.round = 101; p.results = d.results;
+  p.season.playoff_board_points = [6, 5.5, 5, 4.5, 4, 3.5];
+  assert.match(decide(p).actions[0].text, /10\.25–10\.75/); // playoff points: 5.5 + 2.5 + 2.25 v 6 + 2.5 + 2.25
 });

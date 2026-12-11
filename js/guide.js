@@ -24,6 +24,7 @@ const PLAYERS = `
 <li>A board with no result at round close scores 0 for both players.</li>
 <li>Mock rounds are optional practice. They do not count in the league.</li>
 <li>Resting players get no reminders.</li>
+<li>With an odd number of teams, one team rests in each round (a bye). The Fixtures tab shows <b>Rests: team</b>. A rest scores nothing.</li>
 <li>A host can fix a wrong result at any time.</li>
 </ul>`;
 
@@ -38,26 +39,30 @@ const CAPTAINS = `
 </ul>
 <h3>Lineup rules</h3>
 <ul>
-<li>A normal lineup has 2 A/B players and 2 C/D players.</li>
-<li>The Joker is a lineup with 3 A/B players and 1 C/D player. Use it once. Use it by the second-last round.</li>
-<li>The lineup after the Joker must have 1 A/B player and 3 C/D players.</li>
-<li>A lineup with 3 C/D players earns one later lineup with 3 A/B players.</li>
+<li>A league match has 4 boards by default. Some seasons use 6, 8 or 10 boards. The number of boards is B. Half of B is h. The Captain tab shows the numbers of your season.</li>
+<li>A normal lineup has h A/B players and h C/D players. With 4 boards: 2 A/B + 2 C/D.</li>
+<li>The Joker is a lineup with h+1 A/B players and h−1 C/D players. With 4 boards: 3 A/B + 1 C/D. Use it by your second-last league match.</li>
+<li>The lineup after the Joker must have h−1 A/B players and h+1 C/D players. With 4 boards: 1 A/B + 3 C/D.</li>
+<li>The 3 C/D option is a lineup with h−1 A/B players and h+1 C/D players, by choice. It earns one later lineup with h+1 A/B players.</li>
+<li>A team of 4 players has no Joker, no 3 C/D option and no substitution. Every lineup is 2 A/B + 2 C/D.</li>
+<li>A round in which your team rests (odd number of teams) needs no lineup. An owed lineup carries to your next match.</li>
 <li>The <b>Captain</b> tab shows your season path and what is left.</li>
 </ul>
 <h3>Substitutions and games</h3>
 <ul>
 <li>After the deadline, you can substitute a player. The season limit applies. The default is 2.</li>
-<li>The substitute must come from the same pool group. One exception: the lineup becomes 3 A/B + 1 C/D.</li>
+<li>The substitute must come from the same pool group. One exception: the lineup becomes h+1 A/B (with 4 boards: 3 A/B + 1 C/D) through the Joker or an earned lineup.</li>
+<li>Substitutions are off in a season with 4 players per team.</li>
 <li>You can fill time slots for your players. You can record results.</li>
 </ul>
 <h3>Board coverage</h3>
 <ul>
-<li>Every player plays each of the 4 boards a minimum number of times in the league phase. The organizers set the minimum when they create the season (normally once). Check the <b>Board coverage</b> tab.</li>
+<li>Every player plays each league board a minimum number of times in the league phase. The organizers set the minimum when they create the season (normally once). Check the <b>Board coverage</b> tab.</li>
 <li>A replacement takes over the boards that the player he replaced already played. Example: the player played boards 1 and 3, so the replacement still needs boards 2 and 4. Each player keeps his own games.</li>
 </ul>
 <h3>Playoffs</h3>
 <ul>
-<li>All players of your team play, one on each board. The number of players per team (6 to 12) is a season setting, so a playoff match has that many boards.</li>
+<li>All players of your team play, one on each board. The number of players per team (4 to 12) is a season setting, so a playoff match has that many boards. Board points start at 4 for 4 or 6 players, and at the number of players from 8 players, then fall by 0.5 for each board.</li>
 <li>A Destiny Swap swaps the boards of two of your players. Do it within 2 hours after the lineups show.</li>
 <li>A tiebreak uses the player with the fewest league games. If several players share that number, you pick one.</li>
 </ul>
@@ -82,7 +87,8 @@ const HOSTS = `
 </ul>
 <h3>Start a new season</h3>
 <ol>
-<li>Open <b>Seasons</b>. Set the number of teams, the players per team (6 to 12) and the league legs (1 = single round robin, 2 = double round robin). Tap <b>Create season</b>. These three settings and the board minimum are fixed once the season starts. The form shows the highest possible board minimum.</li>
+<li>Open <b>Seasons</b>. Set the number of teams (4 to 30, odd or even), the players per team (4, 6, 8, 10 or 12), the league boards (4, or players − 2 from 8 players) and the league legs (1 = single round robin, 2 = double round robin). Tap <b>Create season</b>. These four settings and the board minimum are fixed once the season starts. The form shows the highest possible board minimum. League board points: board k = boards − 0.5 × (k − 1), for example 4, 3.5, 3, 2.5 for 4 boards and 6 to 3.5 for 6 boards. A forfeit gives the opponent the sum of all board points.</li>
+<li>With an odd number of teams the app adds a phantom team when it generates the fixtures. The team that meets the phantom team rests in that round. Each team rests once per leg. A rest scores nothing.</li>
 <li>Open <b>Setup</b>. Complete <b>Season rules</b>.</li>
 <li>Open <b>Roster</b>. Paste the spreadsheet rows. Tap <b>Import roster</b>.</li>
 <li>Open <b>Captains</b>. Pick one captain for each team.</li>

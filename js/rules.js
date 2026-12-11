@@ -1,15 +1,17 @@
 // League rules. Pure functions, no DOM, no network.
 // All functions read a season state S built by buildState() in data.js:
 //   S.season  {id,name,slug,status,cfg:{jokers,cdSwaps,subs},latePenalty,bp:[4,3.5,3,2.5],bonusPlaces:[4,4,2,2,1,1,0,0],
-//              teamSize (players per team, 6-12, default 6), legs (1 = single, 2 = double round robin, default 1),
-//              nTeams (set by the organizer, or null = count the roster), pbp (playoff board points, teamSize values)}
+//              teamSize (players per team, even 4-12, default 6), legs (1 = single, 2 = double round robin, default 1),
+//              leagueBoards (boards in a league match: 4, or teamSize - 2 from 8 players; bp has this many values; default 4),
+//              nTeams (4-30, odd or even; set by the organizer, or null = count the roster), pbp (playoff board points, teamSize values)}
 //   S.submitted, S.late  Sets of "t|r": lineups that are in / that were sent after the deadline
 //   S.teams   [{id,name,captainId,players:[{id,name,li,pot,left,reason,joined}]}]
 //             left = first round (as stored) the player misses after leaving the team; joined = first round of a replacement.
 //   S.pm      {personId: {...player, t: teamIndex}}
 //   S.fixtures [round][slot] = {id,h,a,col,date}   (h,a = team index)
-//   S.lineups {"t|r": {b:[pid x4], subs:[{b,out,in}]}}
-//   S.results {"r|i": ['H'|'D'|'A'|'X'|'' x4]}
+//   S.lineups {"t|r": {b:[pid x leagueBoards], subs:[{b,out,in}]}}
+//   S.results {"r|i": ['H'|'D'|'A'|'X'|'' x leagueBoards]}
+//   With an odd number of teams one team rests (a bye) in each round: it has no fixture and no lineup that round.
 //   S.slots   {"r|i|b": {h:['','',''], a:['','','']}}
 //   S.bonus   {teamIndex: [place1, place2]}
 //   S.mock    the mock rounds, in the same shape with S.mock.isMock = true (see buildState).
@@ -29,38 +31,53 @@ const notPlaying = (S, t, r, f) => f.map(id => S.pm[id]).filter(p => p && p.t ==
 // Season shape. teamSize and legs default to 6 and 1 (older seasons, and test states without them).
 export const teamSize = S => S.season?.teamSize ?? 6;
 export const legsOf = S => S.season?.legs ?? 1;
-// League matches per team: legs x (teams - 1).
+// Boards in a league match (4, or teamSize - 2 from 8 players), and half of them: the A/B share of a normal lineup.
+export const leagueBoards = S => S.season?.leagueBoards ?? 4;
+export const halfBoards = S => leagueBoards(S) / 2;
+// Valid league boards for a team size: 4, and teamSize - 2 when the team has 8 or more players.
+export const leagueBoardOptions = (size = 6) => (size >= 8 ? [4, size - 2] : [4]);
+// Joker and 3 C/D option are off for 4-player teams: every lineup is 2 A/B + 2 C/D, and there are no substitutions.
+export const jokersOff = S => teamSize(S) <= 4;
+// League matches per team: legs x (teams - 1). With an odd number of teams each team also rests once per leg.
 export const leagueMatches = (nTeams, legs = 1) => legs * (nTeams - 1);
+// League rounds: each leg has n - 1 rounds for an even n and n rounds for an odd n (one team rests in each).
+export const roundsPerLeg = nTeams => (nTeams % 2 ? nTeams : nTeams - 1);
+export const leagueRounds = (nTeams, legs = 1) => legs * roundsPerLeg(nTeams);
+// Indexes of the teams that have no match in round r of S (a bye; only with an odd number of teams).
+export const resting = (S, r) => S.teams.map((_, t) => t).filter(t => !(S.fixtures[r] || []).some(f => f.h === t || f.a === t));
 // Highest minimum games per board that every player can reach: each board has M slots per team, and
 // teamSize players each need `min` of them, so min <= floor(M / teamSize).
 export const boardMinLimit = (nTeams, teamSize = 6, legs = 1) => Math.max(0, Math.floor(leagueMatches(nTeams, legs) / teamSize));
-// Default playoff board points for a team size: 4,3.5,3,2.5,2,2 for 6, then 1.5,1.5,1,1,0.5,0.5 for larger teams.
-export const PLAYOFF_POINTS = [4, 3.5, 3, 2.5, 2, 2, 1.5, 1.5, 1, 1, 0.5, 0.5];
-export const defaultPlayoffPoints = (size = 6) => PLAYOFF_POINTS.slice(0, size);
+// Default league board points for B boards: board k (1-based) = B - 0.5 (k - 1). 4 boards: 4, 3.5, 3, 2.5.
+export const defaultLeaguePoints = (boards = 4) => Array.from({ length: boards }, (_, k) => boards - 0.5 * k);
+// Default playoff board points for a team size n: board k = n - 0.5 (k - 1), for example 6 -> 6,5.5,5,4.5,4,3.5 (rule of 12 Dec 2026).
+export const defaultPlayoffPoints = (size = 6) => defaultLeaguePoints(size);
 
-// Circle-method round robin. Returns rounds of {h,a} team indexes. n must be even.
+// Circle-method round robin. Returns rounds of {h,a} team indexes.
+// Even n: n - 1 rounds of n / 2 matches. Odd n: a phantom team is added and the team drawn against it rests (no match),
+// so there are n rounds of (n - 1) / 2 matches and every team rests once.
 // legs = 2: the second leg repeats the first leg in the same order with home and away swapped.
 export function roundRobin(n, legs = 1) {
-  const ids = [...Array(n).keys()], out = [];
-  for (let r = 0; r < n - 1; r++) {
-    const m = [];
-    for (let i = 0; i < n / 2; i++) {
-      let h = ids[i], a = ids[n - 1 - i];
+  const m = n + (n % 2), ids = [...Array(m).keys()], out = [];   // index n is the phantom team when n is odd
+  for (let r = 0; r < m - 1; r++) {
+    const rd = [];
+    for (let i = 0; i < m / 2; i++) {
+      let h = ids[i], a = ids[m - 1 - i];
       if (i === 0 && r % 2) [h, a] = [a, h];
-      m.push({ h, a });
+      if (h < n && a < n) rd.push({ h, a });
     }
-    out.push(m);
+    out.push(rd);
     ids.splice(1, 0, ids.pop());
   }
-  for (let l = 1; l < legs; l++) out.push(...out.slice(0, n - 1).map(m => m.map(({ h, a }) => ({ h: a, a: h }))));
+  for (let l = 1; l < legs; l++) out.push(...out.slice(0, m - 1).map(rd => rd.map(({ h, a }) => ({ h: a, a: h }))));
   return out;
 }
 
 export const bonusPts = (S, place) => (place ? S.season.bonusPlaces[place - 1] ?? 0 : 0);
 
 // Colour code 1: home team is White on boards 1 and 4, Black on 2 and 3. Code 2: reverse.
-// Playoffs (one board per player): from board 5 on, code 1 gives the home team Black on board 5, White on 6,
-// Black on 7, White on 8, and so on (b is 0-based: White on every odd b from 4).
+// From board 5 on (playoffs, and league matches with 6 or more boards), code 1 gives the home team Black on board 5,
+// White on 6, Black on 7, White on 8, and so on (b is 0-based: White on every odd b from 4).
 export const homeWhite = (f, b) => (f.col === 1) === (b < 4 ? b === 0 || b === 3 : b % 2 === 1);
 
 export const fixIdx = (S, t, r) => S.fixtures[r].findIndex(f => f.h === t || f.a === t);
@@ -68,41 +85,56 @@ export const abCount = (S, b) => b.filter(x => x && grp(S.pm[x]) === 'AB').lengt
 export const subsUsed = (S, t) =>
   Object.entries(S.lineups).reduce((a, [k, L]) => a + (+k.split('|')[0] === t ? (L.subs || []).length : 0), 0);
 
-// Lineup kinds: normal 2+2, joker 3+1, comp 1+3 owed in the match after a joker, cdfirst 1+3 by choice,
-// reward 3+1 paid for by an earlier cdfirst (any later match), bad = breaks the rules.
+// Lineup kinds, with h = half the league boards (2 for 4 boards): normal h A/B + h C/D, joker (h+1) A/B + (h-1) C/D,
+// comp (h-1) + (h+1) owed in the match after a joker, cdfirst (h-1) + (h+1) by choice,
+// reward (h+1) + (h-1) paid for by an earlier cdfirst (any later match), bad = breaks the rules.
 // Rule (confirmed 11 Dec 2026): strong first (Joker) forces weak in the very next match;
-// weak first (3 C/D) earns one 3 A/B lineup in any later match of the team's choice.
-export function classify(abCnt, st) {
-  if (st.forced) return abCnt === 1 ? 'comp' : 'bad';
-  if (abCnt === 2) return 'normal';
-  if (abCnt === 1) return 'cdfirst';
-  if (abCnt === 3) return st.credit > 0 ? 'reward' : 'joker';
+// weak first (3 C/D option) earns one strong lineup in any later match of the team's choice.
+export function classify(abCnt, st, h = 2) {
+  if (st.forced) return abCnt === h - 1 ? 'comp' : 'bad';
+  if (abCnt === h) return 'normal';
+  if (abCnt === h - 1) return 'cdfirst';
+  if (abCnt === h + 1) return st.credit > 0 ? 'reward' : 'joker';
   return 'bad';
 }
 
 // Walks a team's lineups in round order and records the kind and rule error of each.
 // over = {r, b} puts boards b in round r instead of the stored lineup. Stops before round upto.
+// A round in which the team rests (a bye) has no lineup, so it is skipped like a missing lineup: what is owed carries on.
+// The Joker needs a later match: it is refused in the team's last league match.
+// 4-player seasons have no Joker and no 3 C/D option: every lineup is 2 A/B + 2 C/D.
 // Same walk as lineup_sequence_error() in supabase/schema.sql.
 export function walk(S, t, over = null, upto = S.fixtures.length) {
-  const M = leagueMatches(S.teams.length, legsOf(S)), cfg = S.season.cfg;
+  const M = leagueMatches(S.teams.length, legsOf(S)), cfg = S.season.cfg, h = halfBoards(S), off = jokersOff(S), odd = S.teams.length % 2 === 1;
   const st = { jk: 0, cd: 0, credit: 0, forced: false, kinds: [], errs: [] };
+  let played = 0;   // league matches of this team before round r
   for (let r = 0; r < upto; r++) {
+    const ord = odd ? played : r;
+    if ((S.fixtures[r] || []).some(f => f.h === t || f.a === t)) played++;
     const b = over && over.r === r ? over.b : S.lineups[t + '|' + r]?.b;
     if (!b) { st.kinds.push(null); st.errs.push(null); continue; } // a missing lineup does not clear what is owed
-    const kind = classify(abCount(S, b), st);
+    if (off) {
+      const ok = abCount(S, b) === h;
+      st.kinds.push(ok ? 'normal' : 'bad');
+      st.errs.push(ok ? null : 'A 4-player team fields all 4 players: 2 A/B + 2 C/D. This season has no Joker and no 3 C/D option.');
+      continue;
+    }
+    const kind = classify(abCount(S, b), st, h);
     let err = null;
     if (kind === 'bad')
       err = st.forced
-        ? 'The Joker was used in the previous match, so this lineup must be 1 A/B + 3 C/D.'
-        : 'A lineup needs 2 A/B + 2 C/D players, unless the Joker or the 3 C/D option applies.';
+        ? `The Joker was used in the previous match, so this lineup must be ${h - 1} A/B + ${h + 1} C/D.`
+        : `A lineup needs ${h} A/B + ${h} C/D players, unless the Joker or the 3 C/D option applies.`;
     if (kind === 'joker') {
-      if (st.jk >= cfg.jokers) err = 'No Joker left, so at most 2 A/B players.';
-      else if (r > M - 2) err = `The Joker must be used by round ${M - 1} (second-last) so the 1 A/B + 3 C/D match fits.`;
+      if (st.jk >= cfg.jokers) err = `No Joker left, so at most ${h} A/B players.`;
+      else if (ord > M - 2)
+        err = odd ? `The Joker must be used by match ${M - 1} of ${M} (the team's second-last match).`
+          : `The Joker must be used by round ${M - 1} (second-last) so the ${h - 1} A/B + ${h + 1} C/D match fits.`;
       st.jk++; st.forced = true;
     }
     if (kind === 'comp') st.forced = false;
     if (kind === 'cdfirst') {
-      if (st.cd >= cfg.cdSwaps) err = 'The 3 C/D option is used up, so field 2 A/B players.';
+      if (st.cd >= cfg.cdSwaps) err = `The 3 C/D option is used up, so field ${h} A/B players.`;
       st.cd++; st.credit++;
     }
     if (kind === 'reward') st.credit--;
@@ -113,13 +145,13 @@ export function walk(S, t, over = null, upto = S.fixtures.length) {
 
 export const history = (S, t, upto) => walk(S, t, null, upto);
 
-// Mock round lineup: 1 to 4 players of the team, any pots. An empty board means no game on it.
+// Mock round lineup: 1 to leagueBoards players of the team, any pots. An empty board means no game on it.
 function validateMock(S, t, b) {
   const e = [], f = b.filter(Boolean);
   if (!f.length) e.push('Pick at least one player.');
   if (new Set(f).size !== f.length) e.push('The same player is on two boards.');
   if (f.some(id => S.pm[id]?.t !== t)) e.push('A player on this lineup is not on the team.');
-  const n = e.length ? [] : [`Mock round: ${f.length} of 4 boards filled, any pots. It does not count in the league.`];
+  const n = e.length ? [] : [`Mock round: ${f.length} of ${leagueBoards(S)} boards filled, any pots. It does not count in the league.`];
   return { ok: !e.length, e, n, kind: 'mock' };
 }
 
@@ -138,8 +170,8 @@ export function validateLineup(S, t, r, b) {
   if (left.length) return { ok: false, e: left, n: [] };
   if (S.isMock) return validateMock(S, t, b);
   if (S.isPlayoff) return validatePlayoff(S, t, b, r);
-  const e = [], n = [], f = b.filter(Boolean), cfg = S.season.cfg;
-  if (f.length < 4) e.push('Pick a player for all 4 boards.');
+  const e = [], n = [], f = b.filter(Boolean), cfg = S.season.cfg, B = leagueBoards(S), h = B / 2;
+  if (f.length < B || b.length !== B) e.push(`Pick a player for all ${B} boards.`);
   if (new Set(f).size !== f.length) e.push('The same player is on two boards.');
   if (f.some(id => S.pm[id]?.t !== t)) e.push('A player on this lineup is not on the team.');
   if (e.length) return { ok: false, e, n };
@@ -147,27 +179,28 @@ export function validateLineup(S, t, r, b) {
   if (w.errs[r]) e.push(w.errs[r]);
   // A change here can break a lineup already sent for a later round.
   w.errs.forEach((x, k) => { if (k > r && x) e.push(`Round ${k + 1} lineup would then break the rules: ${x}`); });
-  if (kind === 'joker' && !w.errs[r]) n.push(`Uses Joker ${pre.jk + 1} of ${cfg.jokers}. The next match must be 1 A/B + 3 C/D.`);
-  if (kind === 'cdfirst' && !w.errs[r]) n.push('Fields 3 C/D. One later match of your choice may field 3 A/B without using the Joker.');
-  if (kind === 'comp') n.push('Joker compensation: 1 A/B + 3 C/D, as required.');
-  if (kind === 'reward') n.push('Uses the 3 A/B option earned by an earlier 3 C/D lineup.');
-  if (kind === 'normal') n.push('2 A/B + 2 C/D. Valid.' + (pre.credit > 0 ? ' You still have an earned 3 A/B option for a later match.' : ''));
+  if (kind === 'joker' && !w.errs[r]) n.push(`Uses Joker ${pre.jk + 1} of ${cfg.jokers}. The next match must be ${h - 1} A/B + ${h + 1} C/D.`);
+  if (kind === 'cdfirst' && !w.errs[r]) n.push(`Fields ${h + 1} C/D. One later match of your choice may field ${h + 1} A/B without using the Joker.`);
+  if (kind === 'comp') n.push(`Joker compensation: ${h - 1} A/B + ${h + 1} C/D, as required.`);
+  if (kind === 'reward') n.push(`Uses the ${h + 1} A/B option earned by an earlier ${h + 1} C/D lineup.`);
+  if (kind === 'normal') n.push(`${h} A/B + ${h} C/D. Valid.` + (pre.credit > 0 ? ` You still have an earned ${h + 1} A/B option for a later match.` : ''));
   return { ok: !e.length, e, n, kind };
 }
 
 // Checks a substitution against the rules. Returns an error string or null.
 export function checkSubstitution(S, t, r, board, inId) {
-  const L = S.lineups[t + '|' + r];
+  const L = S.lineups[t + '|' + r], B = leagueBoards(S), h = B / 2;
   if (!L) return 'There is no lineup to change.';
   if (S.isPlayoff) return `All ${teamSize(S)} players play in a playoff match. Use a Destiny Swap to change boards.`;
+  if (jokersOff(S)) return 'Substitutions are not used in 4-player seasons: every lineup is 2 A/B + 2 C/D.';
   if (S.isMock) { // no limit, no pool rule
-    if (board == null || board < 0 || board > 3) return 'Pick a board.';
+    if (board == null || board < 0 || board >= B) return 'Pick a board.';
     if (!inId || S.pm[inId]?.t !== t) return 'Pick a replacement from your team.';
     if (!plays(S, S.pm[inId], r)) return 'That player does not play for the team in this round.';
     return L.b.includes(inId) ? 'That player is already in the lineup.' : null;
   }
   if (subsUsed(S, t) >= S.season.cfg.subs) return 'No substitutions left in the league phase.';
-  if (board == null || board < 0 || board > 3) return 'Pick a board.';
+  if (board == null || board < 0 || board >= B) return 'Pick a board.';
   if (!inId || S.pm[inId]?.t !== t) return 'Pick a replacement from your team.';
   if (!plays(S, S.pm[inId], r)) return 'That player does not play for the team in this round.';
   if (L.b.includes(inId)) return 'That player is already in the lineup.';
@@ -175,10 +208,10 @@ export function checkSubstitution(S, t, r, board, inId) {
   nb[board] = inId;
   const v = validateLineup(S, t, r, nb);
   if (!v.ok) return v.e[0];
-  // Cross-group is allowed when the lineup becomes 3 A/B + 1 C/D: a Joker, or an earned 3 A/B option
+  // Cross-group is allowed when the lineup becomes (h + 1) A/B: a Joker, or an earned option
   // (decision of 11 Dec 2026; same rule as make_substitution() in the database).
   if (grp(S.pm[out]) !== grp(S.pm[inId]) && v.kind !== 'joker' && v.kind !== 'reward')
-    return 'A substitute must come from the same pool group (A/B or C/D) unless the Joker or an earned 3 A/B option is used.';
+    return `A substitute must come from the same pool group (A/B or C/D) unless the Joker or an earned ${h + 1} A/B option is used.`;
   return null;
 }
 
@@ -264,10 +297,10 @@ export function standings(S, live = false) {
 // (and that player's own predecessors) already played. Each player's own games stay his own record.
 // Returns c = own games per board, inh = games taken over, eff = c + inh, need = games still needed per board.
 export function coverage(S, t) {
-  const T = S.teams[t], M = leagueMatches(S.teams.length, legsOf(S)), min = S.season.boardMin ?? 1, c = {};
-  T.players.forEach(p => (c[p.id] = [0, 0, 0, 0]));
+  const T = S.teams[t], M = leagueMatches(S.teams.length, legsOf(S)), min = S.season.boardMin ?? 1, c = {}, B = leagueBoards(S), zero = () => Array(B).fill(0);
+  T.players.forEach(p => (c[p.id] = zero()));
   let done = 0;
-  for (let r = 0; r < M; r++) {
+  for (let r = 0; r < Math.max(M, S.fixtures.length); r++) {   // with byes there are more rounds than matches
     const L = S.lineups[t + '|' + r];
     if (!L) continue;
     done++;
@@ -278,7 +311,7 @@ export function coverage(S, t) {
   const inh = {}, eff = {}, need = {};
   const taken = (id, seen = new Set()) => {
     const o = prev[id];
-    if (!o || !c[o] || seen.has(o)) return [0, 0, 0, 0];
+    if (!o || !c[o] || seen.has(o)) return zero();
     seen.add(o);
     const up = taken(o, seen);
     return c[o].map((v, i) => v + up[i]);
@@ -292,7 +325,7 @@ export function coverage(S, t) {
   const cur = T.players.filter(p => p.left == null);
   if (min && cur.length * min > M)
     warn.push(`${cur.length} players cannot each play every board ${min} time${min === 1 ? '' : 's'}: a team has only ${M} league match${es(M)}.`);
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < B; i++) {
     const n = cur.reduce((a, p) => a + need[p.id][i], 0);
     if (n > R) warn.push(`Board ${i + 1}: the players still need ${n} game${n === 1 ? '' : 's'} on it, but only ${R} match${es(R)} left.`);
   }
@@ -392,7 +425,7 @@ export function parseRoster(text, opts = {}) {
   return { rows, error: validateRoster(rows, opts) };
 }
 
-// opts = {teamSize (default 6), nTeams (the season's number of teams, or null = any even number from 4)}.
+// opts = {teamSize (default 6), nTeams (the season's number of teams, or null = any number from 4)}.
 // Half of each team comes from pots A/B and half from pots C/D.
 export function validateRoster(rows, { teamSize: size = 6, nTeams = null } = {}) {
   const teams = new Map(), seen = new Set();
@@ -403,7 +436,7 @@ export function validateRoster(rows, { teamSize: size = 6, nTeams = null } = {})
     if (!teams.has(r.team)) teams.set(r.team, []);
     teams.get(r.team).push(r);
   }
-  if (teams.size < 4 || teams.size % 2) return 'You need an even number of teams (4 or more).';
+  if (teams.size < 4) return 'You need at least 4 teams.';
   if (nTeams != null && teams.size !== nTeams) return `This season has ${nTeams} teams, but the roster has ${teams.size}.`;
   for (const [name, ps] of teams) {
     if (ps.length !== size || ps.filter(p => grp(p) === 'AB').length !== size / 2)
@@ -420,6 +453,7 @@ export const roundLabel = (S, r) => (S.isMock ? `Mock round ${r + 1}` : S.isPlay
 export const roundShort = (S, r) => (S.isMock ? `M${r + 1}` : S.isPlayoff ? `P${r + 1}` : `R${r + 1}`);
 
 // Pairs teams for a mock round: a shuffled order, then 1 v 2, 3 v 4, ... rnd = random function.
+// With an odd number of teams the last team of the order rests.
 export function mockPairs(n, rnd = Math.random) {
   const o = [...Array(n).keys()];
   for (let k = n - 1; k > 0; k--) { const j = Math.floor(rnd() * (k + 1)); [o[k], o[j]] = [o[j], o[k]]; }

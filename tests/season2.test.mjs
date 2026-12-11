@@ -42,7 +42,7 @@ await db.exec(`insert into hosts (email, permanent) values ('${HOST}', true)`);
 // ---------------------------------------------------------------- season, roster (no emails), captains
 const mail = li => li.toLowerCase() + '@test.local';
 await as(HOST);
-await db.exec("insert into seasons (name, slug, playoff_format, playoff_teams, destiny_swaps) values ('Test Season 2','test-season-2','stepladder',4,2)");
+await db.exec("insert into seasons (name, slug, playoff_format, playoff_teams, destiny_swaps, playoff_board_points) values ('Test Season 2','test-season-2','stepladder',4,2,'{4,3.5,3,2.5,2,2}')");
 const sid = (await q("select id from seasons where slug='test-season-2'"))[0].id;
 await expectOk('import 60 players without emails into 10 teams', 'select import_roster($1,$2::jsonb)', [sid, JSON.stringify(rosterRows())]);
 await su();

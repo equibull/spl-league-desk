@@ -34,7 +34,7 @@ Before the league starts, the hosts run practice rounds, normally 2.
 
 - The host adds them on **Setup → Mock rounds** (**Add mock round N**). Teams are paired at random. The host sets the two playing days and colour codes as for league rounds.
 - Mock rounds show as dashed chips **M1**, **M2** before **R1** on the Fixtures, My games and Captain tabs.
-- Taking part is optional. A captain may field 1 to 4 players from any pots. A board with no player on either side has no game.
+- Taking part is optional. A captain may field 1 to the league boards (4 by default) players from any pots. With an odd number of teams one team rests in each mock round. A board with no player on either side has no game.
 - Captains and players can use mock rounds while the season is upcoming.
 - The deadline, reveal, time slots, results cutoff, round close and Telegram bot work as in the league.
 - Mock rounds never count in the league table, board coverage, the Joker and 3 C/D sequence, late penalties or the substitution limit. Mock substitutions have no limit and may cross pool groups.
@@ -157,10 +157,10 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
 ## Start a season
 
 1. Sign in with a host email. The sign-in link arrives by email.
-2. **Seasons** tab → **Start a new season**: name, Joker / 3 C/D / substitution limits, number of teams (even, 4–30), players per team (even, 6–12: half from pots A/B, half from C/D), league legs (1 = single, 2 = double round robin with home and away swapped in leg 2) and the board minimum. The form shows the highest possible minimum: each team plays M = legs × (teams − 1) league matches, and the minimum cannot be above floor(M / players per team). The number of teams, players per team and legs change on **Setup** while the season is upcoming, and are fixed once it starts. League matches always have 4 boards; playoff matches have one board per player. The app fills in the short name from the name.
+2. **Seasons** tab → **Start a new season**: name, Joker / 3 C/D / substitution limits, number of teams (4–30, odd or even), players per team (even, 4–12: half from pots A/B, half from C/D), league boards (4, or players − 2 from 8 players), league legs (1 = single, 2 = double round robin with home and away swapped in leg 2) and the board minimum. The form shows the highest possible minimum: each team plays M = legs × (teams − 1) league matches, and the minimum cannot be above floor(M / players per team). The number of teams, players per team, league boards and legs change on **Setup** while the season is upcoming, and are fixed once it starts. League matches have the season's league boards (4 by default); playoff matches have one board per player. With an odd number of teams one team rests (a bye) in each round: n rounds per leg instead of n − 1, nothing is scored for the rest, and the Fixtures tab shows "Rests: team". A 4-player season has no Joker, no 3 C/D option and no substitutions (replacements still work). Lineup split with B league boards and h = B/2: normal h + h; Joker (h+1) + (h−1) then (h−1) + (h+1); 3 C/D option (h−1) + (h+1), earning one (h+1) + (h−1) lineup. Default league board points: board k = B − 0.5 (k − 1). Default playoff points: 4 players 4, 3.5, 3, 2.5; 6 players 4, 3.5, 3, 2.5, 2, 2; 8 or more players n − 0.5 (k − 1). Changing the players or the league boards on Setup resets the default points. The app fills in the short name from the name.
 3. **Setup** tab → paste the roster, one player per line:
    `team, player, lichess username, pot (A–D), email, c, @telegram` — `c` marks the captain. Rows copied from a spreadsheet with these 7 columns also work.
-4. **Import roster**. The number of teams must equal the season's number of teams. Each team needs exactly the season's players per team (6 by default: 3 A/B and 3 C/D; for 8: 4 A/B and 4 C/D).
+4. **Import roster**. The number of teams must equal the season's number of teams. Each team needs exactly the season's players per team (6 by default: 3 A/B and 3 C/D; for 4: 2 and 2; for 8: 4 and 4).
 5. **Generate fixtures** (legs × (teams − 1) rounds; leg 2 repeats leg 1 with home and away swapped). Set the two playing days of each round, and each match's colour code from the colour table.
 6. Optional: **Add mock round 1** and **Add mock round 2**, set their playing days, and announce them. Captains and players can now sign in and play them.
 7. **Start season**. It refuses when the roster does not fit the season, or when the board minimum is above the highest possible one. It closes the mock rounds. This completes the season in progress. Captains and players can now sign in with the email in the roster.
@@ -177,7 +177,7 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
 | `js/data.js` | Supabase store and the browser-only demo store |
 | `js/sanitize.js` | Cleans rules pasted from Word or Google Docs to safe HTML |
 | `js/config.js` | Supabase URL and anon key |
-| `supabase/migrations/` | Incremental SQL changes. 008 adds the number of teams, players per team and league legs |
+| `supabase/migrations/` | Incremental SQL changes. 008 adds the number of teams, players per team and league legs; 009 adds odd team counts, 4-player teams and league boards |
 | `supabase/schema.sql` | Tables, one-season rule, season and round locks, row level security, write functions |
 | `bot/bot.mjs`, `bot/parse.mjs` | Telegram bot: reminders and result reading |
 | `tests/` | Rules, bot and database tests |
@@ -186,6 +186,6 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
 
 ## Not built yet
 
-- Playoffs: one board per player (6 to 12), bracket, Destiny Swap, tiebreak player choice. Default board points: 4, 3.5, 3, 2.5, 2, 2, then 1.5, 1.5, 1, 1, 0.5, 0.5 for larger teams.
+- Playoffs: one board per player (4 to 12), bracket, Destiny Swap, tiebreak player choice. Default board points: board k = players − 0.5 (k − 1), for example 6 players 6, 5.5, 5, 4.5, 4, 3.5; 8 players 8 down to 4.5.
 - Disruption claims with screenshot upload and host decisions.
 - Lineup deadline (the day before the match) is shown, not enforced.

@@ -1,12 +1,12 @@
 // Telegram league bot. One invocation = one run. Node 20, no dependencies.
 import { pathToFileURL } from 'node:url';
-import { agree, homeWhite } from '../js/rules.js';
+import { agree, homeWhite, defaultLeaguePoints, defaultPlayoffPoints, PLAYOFF_BASE } from '../js/rules.js';
 import { parseResults } from './parse.mjs';
 
 const IST_MS = 5.5 * 3600 * 1000;
 const SLOT_HOURS = [9, 12, 15, 18, 21]; // scheduled run hours, IST
 const REMIND_MIN = 180;
-const pts = n => (n % 1 ? n.toFixed(1) : String(n));
+const pts = n => String(+n.toFixed(2)); // board points: up to 2 decimals, like the app (1.25, 6.75)
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -139,16 +139,21 @@ export function decide(d) {
     const out = [dayNum
       ? `${rn} scorecard, day ${dayNum} of 2 (${prettyDate(now.date)}, ${String(slotHour).padStart(2, '0')}:00 IST)`
       : `${rn} scorecard, results recorded after day 2 (${prettyDate(now.date)})`];
+    // Board points of this round: playoffs use seasons.playoff_board_points, league and mock rounds seasons.board_points.
+    const bp = round.round >= PLAYOFF_BASE
+      ? (season.playoff_board_points || defaultPlayoffPoints(Number(season.team_size ?? 6)))
+      : (season.board_points || defaultLeaguePoints(Number(season.league_boards ?? 4)));
     for (const f of [...d.fixtures].sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0))) {
       const ps = pairings.filter(p => p.fixtureId === f.id);
       const hn = d.teams.find(t => t.id === f.home_team)?.name || '?';
       const an = d.teams.find(t => t.id === f.away_team)?.name || '?';
       const both = [f.home_team, f.away_team].every(t => (d.lineups || []).some(l => l.fixture_id === f.id && l.team_id === t));
       if (!both || !ps.length) { out.push('', `${hn} v ${an}: ${round.round < 0 && both ? 'no games' : 'lineups pending'}`); continue; }
+      // Match score in board points, as in the app: a win earns the board's points, a draw half.
       let hs = 0, as = 0;
       for (const p of ps) {
-        const res = results.get(pk(p));
-        if (res === 'H') hs += 1; else if (res === 'A') as += 1; else if (res === 'D') { hs += 0.5; as += 0.5; }
+        const res = results.get(pk(p)), v = Number(bp[p.board] ?? 0);
+        if (res === 'H') hs += v; else if (res === 'A') as += v; else if (res === 'D') { hs += v / 2; as += v / 2; }
       }
       out.push('', `${hn} ${pts(hs)}–${pts(as)} ${an}`);
       for (const p of ps) {
@@ -163,6 +168,10 @@ export function decide(d) {
         out.push(`B${p.board + 1} ${mention(p.home)} (${w[0]}) v ${mention(p.away)} (${w[1]}) · ${st}`);
       }
     }
+    // An odd number of teams: the team with no match in this round rests (a bye). d.allTeams = every team of the season.
+    const playing = new Set(d.fixtures.flatMap(f => [f.home_team, f.away_team]));
+    const rests = (d.allTeams || []).filter(t => !playing.has(t.id)).map(t => t.name);
+    if (rests.length && d.fixtures.length) out.push('', `Rests: ${rests.join(', ')}`);
     if (dayNum) out.push('', 'Post results here as: lichessname 1-0 lichessname');
     const parts = chunk(out.join('\n'));
     parts.forEach((text, i) => actions.push({ type: 'send', text, logKeys: i === parts.length - 1 ? [sumKey] : undefined }));
@@ -232,7 +241,7 @@ async function main() {
 
   // The season in progress first; otherwise an upcoming season that is playing a mock round.
   let season = null, round = null;
-  for (const s of await rest('seasons?status=in.(active,setup)&select=id,name,status&order=status.asc,created_at.desc')) {
+  for (const s of await rest('seasons?status=in.(active,setup)&select=id,name,status,board_points,playoff_board_points,league_boards,team_size&order=status.asc,created_at.desc')) {
     const r = activeRound(await rest(`rounds?season_id=eq.${s.id}&select=*&order=round.asc`), s.status);
     if (r) { season = s; round = r; break; }
   }
@@ -242,6 +251,7 @@ async function main() {
   const fids = fixtures.map(f => f.id);
   const tids = [...new Set(fixtures.flatMap(f => [f.home_team, f.away_team]))];
   let teams = [], lineups = [], people = [], contacts = [], slots = [], results = [];
+  const allTeams = await rest(`teams?season_id=eq.${season.id}&select=id,name`);
   if (fids.length) {
     [teams, lineups, slots, results] = await Promise.all([
       rest(`teams?id=${inList(tids)}&select=id,name`),
@@ -262,7 +272,7 @@ async function main() {
   ];
 
   const { actions } = decide({
-    season, round, fixtures, teams, lineups, people, contacts, slots, results, updates, now,
+    season, round, fixtures, teams, allTeams, lineups, people, contacts, slots, results, updates, now,
     chatId: env.TELEGRAM_CHAT_ID, sent: logRows.map(r => r.key),
   });
 
