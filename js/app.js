@@ -1,6 +1,7 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import * as R from './rules.js';
 import { supabaseStore, demoStore } from './data.js';
+import { sanitizeHtml, textToHtml, isHtmlRules } from './sanitize.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -344,8 +345,10 @@ function defaultRules() {
 `;
 }
 
-// Renders rules text: "## " heading, "- " list item, other lines paragraphs. All text is escaped.
+// Renders rules. HTML rules (rich editor) are cleaned by sanitizeHtml before display.
+// Older text rules: "## " heading, "- " list item, other lines paragraphs. All text is escaped.
 function rulesHtml(md) {
+  if (isHtmlRules(md)) return sanitizeHtml(md);
   let out = '', list = false;
   for (const raw of md.split(/\r?\n/)) {
     const l = raw.trim();
@@ -359,11 +362,17 @@ function rulesHtml(md) {
 // Everyone reads the rules. Only hosts edit them (the database allows season writes to hosts only).
 function vRules() {
   const s = S.season, custom = !!(s.rules && s.rules.trim()), md = custom ? s.rules : defaultRules(), host = !!me?.isAdmin;
-  if (host && ui.editRules)
-    return `<section class="band rulesdoc"><h2>Edit rules · ${esc(s.name)}</h2><p class="sub">Write one rule per line, starting with "- ". A line starting with "## " is a heading. Other lines are paragraphs. Only hosts can edit the rules. Players and captains can only read them.</p>
-    <form data-form="rules"><textarea name="rules" class="rulesed" rows="28" aria-label="Rules text">${esc(md)}</textarea><div class="row"><button>Save rules</button><button type="button" class="ghost" data-act="rulescancel">Cancel</button>${custom ? '<button type="button" class="ghost" data-act="rulesreset">Use the standard rules again</button>' : ''}</div></form>
+  if (host && ui.editRules) {
+    const html = ui.rulesDraft ?? rulesHtml(md);
+    const tb = [['bold', '<b>B</b>', 'Bold'], ['italic', '<i>I</i>', 'Italic'], ['underline', '<u>U</u>', 'Underline'], ['h3', 'Heading', 'Heading'], ['p', 'Text', 'Normal text'],
+      ['insertUnorderedList', '• List', 'Bulleted list'], ['insertOrderedList', '1. List', 'Numbered list'], ['undo', 'Undo', 'Undo']];
+    return `<section class="band rulesdoc"><h2>Edit rules · ${esc(s.name)}</h2><p class="sub">Copy the rules from Word or Google Docs and paste them below. Headings, paragraphs, bulleted and numbered lists, bold, italic, underline, links and tables are kept. Fonts, sizes and colours are not, so the rules read well on phones and in dark mode. You can also type here and use the buttons. Only hosts can edit the rules.</p>
+    <div class="rtb" role="toolbar" aria-label="Formatting">${tb.map(([c, l, t]) => `<button type="button" class="ghost sm" data-act="fmt" data-cmd="${c}" title="${t}" aria-label="${t}">${l}</button>`).join('')}</div>
+    <div id="rulesed" class="rulesed rich" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Rules text">${html}</div>
+    <div class="row"><button type="button" data-act="rulessave">Save rules</button><button type="button" class="ghost" data-act="rulescancel">Cancel</button>${custom ? '<button type="button" class="ghost" data-act="rulesreset">Use the standard rules again</button>' : ''}<button type="button" class="ghost danger" data-act="rulesclear">Clear all</button></div>
     ${custom ? '' : '<p class="note">Until you save, the rules follow this season&#39;s settings (Jokers, substitutions, late penalty). After you save, change the numbers in the text yourself when you change a setting.</p>'}</section>`;
-  return `<section class="band rulesdoc"><h2>Tournament rules · ${esc(s.name)}</h2><p class="sub">${custom ? 'Rules set by the hosts for this season.' : 'Shatranj Premier League, Armageddon team format. The numbers are the settings of this season.'} Only hosts can change these rules.</p>${host ? '<div class="row"><button class="ghost" data-act="rulesedit">Edit rules</button></div>' : ''}${rulesHtml(md)}</section>`;
+  }
+  return `<section class="band rulesdoc"><h2>Tournament rules · ${esc(s.name)}</h2><p class="sub">${custom ? 'Rules set by the hosts for this season.' : 'Shatranj Premier League, Armageddon team format. The numbers are the settings of this season.'} Only hosts can change these rules.</p>${host ? '<div class="row"><button class="ghost" data-act="rulesedit">Edit rules</button></div>' : ''}<div class="rulesbody">${rulesHtml(md)}</div></section>`;
 }
 
 function vSeasons() {
@@ -371,8 +380,8 @@ function vSeasons() {
   return `<section class="band"><h2>Seasons</h2><p class="sub">Every season keeps its own teams, lineups, results and table. Completed seasons are locked and stay readable.</p>
   <div class="scroll"><table class="ss"><thead><tr><th>Season</th><th>Status</th><th>Jokers</th><th>3 C/D options</th><th>Subs</th><th></th></tr></thead><tbody>${seasons.map(s => `<tr><td>${esc(s.name)}</td><td>${st[s.status]}</td><td>${s.jokers}</td><td>${s.cd_swaps}</td><td>${s.subs}</td><td><a href="#/${esc(s.slug)}/table">Table</a> · <a href="#/${esc(s.slug)}/fixtures">Fixtures</a></td></tr>`).join('')}</tbody></table></div>
   ${me?.isAdmin ? `<h3>Start a new season</h3><form class="cfg" data-form="newseason">
-    <label class="fld">Name<input name="name" required placeholder="Season ${seasons.length + 1}"></label>
-    <label class="fld">Short name for links (a–z, 0–9, -)<input name="slug" required pattern="[a-z0-9\\-]+" placeholder="season-${seasons.length + 1}"></label>
+    <label class="fld">Name<input name="name" id="newname" required autocomplete="off" placeholder="Season ${seasons.length + 1}"></label>
+    <label class="fld">Short name for links (filled in from the name; a–z, 0–9, -)<input name="slug" id="newslug" required pattern="[a-z0-9\\-]+" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="season-${seasons.length + 1}"></label>
     <label class="fld">Jokers per team<input name="jokers" type="number" min="0" max="5" value="${seasons[0]?.jokers ?? 1}"></label>
     <label class="fld">3 C/D options per team<input name="cd_swaps" type="number" min="0" max="5" value="${seasons[0]?.cd_swaps ?? 1}"></label>
     <label class="fld">Substitutions per team<input name="subs" type="number" min="0" max="10" value="${seasons[0]?.subs ?? 2}"></label>
@@ -386,7 +395,7 @@ function vSeasons() {
 // Playing days and colour codes of each round of one part (league or mock). data-r is the database round number.
 function fixtureRows(P, done) {
   return P.fixtures.map((m, r) => { const st = R.roundStatus(P, r), dr = R.dbRound(P, r);
-    return `<div class="fxr rs-${st}-row"><b>${R.roundLabel(P, r)} · ${RS_TXT[st]}</b>${[1, 2].map(n => `<label class="fxm">Day ${n}<input type="date" value="${esc(P.rounds[r]?.['day' + n] || '')}" data-act="rday" data-r="${dr}" data-n="${n}" aria-label="${R.roundLabel(P, r)} day ${n}"${done ? ' disabled' : ''}></label>`).join('')}${m.map(f => `<label class="fxm">${esc(P.teams[f.h].name)} v ${esc(P.teams[f.a].name)}<select data-act="colour" data-id="${f.id}" aria-label="Colour code"${done ? ' disabled' : ''}><option value="1"${f.col === 1 ? ' selected' : ''}>1</option><option value="2"${f.col === 2 ? ' selected' : ''}>2</option></select></label>`).join('')}</div>`; }).join('');
+    return `<div class="fxr rs-${st}-row"><b>${R.roundLabel(P, r)} · ${RS_TXT[st]}</b>${[1, 2].map(n => `<label class="fxm day">Day ${n}<input type="date" value="${esc(P.rounds[r]?.['day' + n] || '')}" data-act="rday" data-r="${dr}" data-n="${n}" aria-label="${R.roundLabel(P, r)} day ${n}"${done ? ' disabled' : ''}></label>`).join('')}${m.map(f => `<label class="fxm">${esc(P.teams[f.h].name)} v ${esc(P.teams[f.a].name)}<select data-act="colour" data-id="${f.id}" aria-label="Colour code"${done ? ' disabled' : ''}><option value="1"${f.col === 1 ? ' selected' : ''}>1</option><option value="2"${f.col === 2 ? ' selected' : ''}>2</option></select></label>`).join('')}</div>`; }).join('');
 }
 
 function vSetup() {
@@ -399,21 +408,23 @@ function vSetup() {
   <div class="row">${setup ? `<button data-act="start"${S.fixtures.length ? '' : ' disabled'}>Start season</button>` : ''}${s.status === 'active' ? `<button data-act="complete">Complete season</button>` : ''}<button class="ghost" data-act="export">Download season backup (JSON)</button>${setup ? `<button class="ghost danger" data-act="delseason">Delete this season</button>` : ''}</div>
   ${setup && current ? `<p class="note">Starting this season completes ${esc(current.name)}. Only one season is played at a time.</p>` : ''}
   ${done ? '<p class="note">This season is completed. Captains and players cannot change it. As a host you can still correct lineups and results.</p>' : ''}
-  <h3>Rules for this season</h3><form class="cfg" data-form="cfg">
+  <div class="jump" aria-label="Setup sections">${[['su-rules', 'Season rules'], ['su-roster', 'Roster'], ...(N ? [['su-captains', 'Captains'], ['su-fixtures', 'Fixtures']] : []), ...(N && !done ? [['su-mock', 'Mock rounds']] : [])]
+    .map(([id, t]) => `<button class="ghost sm" data-act="jump" data-id="${id}">${t}</button>`).join('')}</div>
+  <h3 id="su-rules">Rules for this season</h3><form class="cfg" data-form="cfg">
     <label class="fld">Name<input name="name" value="${esc(s.name)}"${done ? ' disabled' : ''}></label>
     <label class="fld">Jokers per team<input name="jokers" type="number" min="0" max="5" value="${s.cfg.jokers}"${done ? ' disabled' : ''}></label>
     <label class="fld">3 C/D options per team<input name="cd_swaps" type="number" min="0" max="5" value="${s.cfg.cdSwaps}"${done ? ' disabled' : ''}></label>
     <label class="fld">Substitutions per team<input name="subs" type="number" min="0" max="10" value="${s.cfg.subs}"${done ? ' disabled' : ''}></label>
     <label class="fld">Team points lost per late lineup<input name="late_penalty" type="number" min="0" max="5" step="0.5" value="${s.latePenalty}"${done ? ' disabled' : ''}></label>
     ${done ? '' : '<div class="row"><button>Save rules</button></div>'}</form>
-  <h3>Roster</h3>${setup ? `<p class="sub">One player per line: team, player, Lichess username, pot (A–D), email, captain ("c" for the captain), Telegram username. Each team needs 3 A/B and 3 C/D players; the number of teams must be even. A player keeps one record across seasons, matched by Lichess username. Importing replaces this season's roster and fixtures.</p>
+  <h3 id="su-roster">Roster</h3>${setup ? `<p class="sub">One player per line: team, player, Lichess username, pot (A–D), email, captain ("c" for the captain), Telegram username. Separate the columns with commas, or paste the rows straight from a spreadsheet (Google Sheets, Excel). Each team needs 3 A/B and 3 C/D players; the number of teams must be even. A player keeps one record across seasons, matched by Lichess username. Importing replaces this season's roster and fixtures.</p>
     <textarea id="csv" rows="10" placeholder="Rook Lift, Aarav, aarav10, A, aarav@example.com, c, @aarav">${esc(ui.csv || '')}</textarea>
     <div class="row"><button data-act="import">Import roster</button>${others.length ? `<select id="copyfrom" aria-label="Season to copy from">${others.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select><button class="ghost" data-act="copyroster">Copy roster from that season</button>` : ''}</div>`
     : `<p class="sub">The roster is fixed once the season starts.</p>`}
-  ${N ? `<h3>Captains</h3><div class="cfg">${S.teams.map(T => `<label class="fld">${esc(T.name)}<select data-act="captain" data-id="${T.id}"${done ? ' disabled' : ''}><option value="">No captain</option>${T.players.map(p => `<option value="${p.id}"${T.captainId === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>`).join('')}</div>` : ''}
-  ${N ? `<h3>Fixtures</h3>${!S.fixtures.length ? `<p class="sub">Generate a round robin: ${N - 1} rounds, each team plays every other team once. Then set each round's two playing days and each match's colour code from the colour table.</p><div class="row"><button data-act="genfix">Generate fixtures</button></div>` : `<p class="sub">Colour 1: first-listed team is White on boards 1 and 4. Colour 2: the reverse. Each round has two playing days. The Telegram bot reads results and sends reminders only on those days.</p>${setup ? '<div class="row"><button class="ghost" data-act="regenfix">Delete and regenerate fixtures</button></div>' : ''}
+  ${N ? `<h3 id="su-captains">Captains</h3><div class="cfg">${S.teams.map(T => `<label class="fld">${esc(T.name)}<select data-act="captain" data-id="${T.id}"${done ? ' disabled' : ''}><option value="">No captain</option>${T.players.map(p => `<option value="${p.id}"${T.captainId === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>`).join('')}</div>` : ''}
+  ${N ? `<h3 id="su-fixtures">Fixtures</h3>${!S.fixtures.length ? `<p class="sub">Generate a round robin: ${N - 1} rounds, each team plays every other team once. Then set each round's two playing days and each match's colour code from the colour table.</p><div class="row"><button data-act="genfix">Generate fixtures</button></div>` : `<p class="sub">Colour 1: first-listed team is White on boards 1 and 4. Colour 2: the reverse. Each round has two playing days. The Telegram bot reads results and sends reminders only on those days.</p>${setup ? '<div class="row"><button class="ghost" data-act="regenfix">Delete and regenerate fixtures</button></div>' : ''}
     ${fixtureRows(S, done)}`}` : ''}
-  ${N && !done ? `<h3>Mock rounds</h3><p class="sub">Practice rounds before the league starts, normally 2. Taking part is optional for teams and players. Teams are paired at random. Mock results show on the Mock rounds tab and never count in the league table. Starting the season closes all mock rounds.</p>
+  ${N && !done ? `<h3 id="su-mock">Mock rounds</h3><p class="sub">Practice rounds before the league starts, normally 2. Taking part is optional for teams and players. Teams are paired at random. Mock results show on the Mock rounds tab and never count in the league table. Starting the season closes all mock rounds.</p>
     <div class="row"><button class="ghost" data-act="addmock">Add mock round ${S.mock.fixtures.length + 1}</button>${S.mock.fixtures.length ? `<button class="ghost danger" data-act="delmock">Delete mock round ${S.mock.fixtures.length}</button>` : ''}</div>
     ${fixtureRows(LG.mock, done)}` : ''}
   </section>`;
@@ -494,7 +505,34 @@ document.addEventListener('change', e => {
   render();
 });
 
-document.addEventListener('input', e => { if (e.target.id === 'csv') ui.csv = e.target.value; });
+document.addEventListener('input', e => {
+  if (e.target.id === 'csv') ui.csv = e.target.value;
+  if (e.target.id === 'rulesed') ui.rulesDraft = e.target.innerHTML;
+  // New season: the short name follows the name until the host edits the short name.
+  if (e.target.id === 'newslug') e.target.dataset.edited = '1';
+  if (e.target.id === 'newname') { const sl = $('#newslug'); if (sl && !sl.dataset.edited) sl.value = e.target.value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40); }
+});
+// Formatting buttons must not take the focus (and the text selection) from the rules editor.
+document.addEventListener('mousedown', e => { if (e.target.closest('button[data-act="fmt"]')) e.preventDefault(); });
+// Paste into the rules editor: keep the structure of Word or Google Docs text, drop everything unsafe or decorative.
+document.addEventListener('paste', e => {
+  const ed = e.target.closest?.('#rulesed');
+  if (!ed) return;
+  e.preventDefault();
+  const html = e.clipboardData.getData('text/html'), text = e.clipboardData.getData('text/plain');
+  const clean = html ? sanitizeHtml(html) : textToHtml(text), sel = getSelection();
+  // Pasting over all of the text (select all, then paste) replaces it directly, so nothing of the old layout stays.
+  const all = sel.rangeCount && sel.toString().replace(/\s+/g, '') === ed.textContent.replace(/\s+/g, '');
+  if (all || !ed.textContent.trim()) ed.innerHTML = clean;
+  else {
+    document.execCommand('insertHTML', false, clean);
+    // The browser may put pasted blocks inside the heading or paragraph at the cursor: tidy that at once.
+    if (ed.querySelector('p p, p ul, p ol, p table, h2 p, h3 p, h4 p, h2 ul, h3 ul, h4 ul, h3 ol, h3 table')) ed.innerHTML = sanitizeHtml(ed.innerHTML);
+    // The browser copies its own computed fonts onto pasted text: remove them (the nodes stay, so the cursor stays).
+    ed.querySelectorAll('[style]').forEach(x => x.removeAttribute('style'));
+  }
+  ui.rulesDraft = ed.innerHTML;
+});
 
 document.addEventListener('toggle', e => { const d = e.target; if (d.matches && d.matches('details[data-k]')) ui.open[d.dataset.k] = d.open; }, true);
 
@@ -512,7 +550,6 @@ document.addEventListener('submit', e => {
   if (k === 'addhost') return act(async () => { await store.addHost(v.email); hosts = await store.listHosts(); }, 'Host added. They get host rights when they sign in with that email.');
   if (k === 'signin') return act(() => store.signIn(v.email.trim()), 'Check your email for the sign-in link. Open it on this device.');
   if (k === 'result') { const f = S.fixtures[+form.dataset.r][+form.dataset.i]; return act(() => store.reportResult(f.id, +form.dataset.b, v.outcome, v.url.trim()), 'Result saved.'); }
-  if (k === 'rules') return act(async () => { await store.updateSeason(S.season.id, { rules: v.rules.trim() || null }); ui.editRules = false; }, 'Rules saved. Players and captains see the new rules.');
   if (k === 'cfg') return act(() => store.updateSeason(S.season.id, { name: v.name.trim(), jokers: +v.jokers, cd_swaps: +v.cd_swaps, subs: +v.subs, late_penalty: +v.late_penalty }), 'Rules saved.');
   if (k === 'newseason') return act(async () => {
     const s = await store.createSeason({ name: v.name.trim(), slug: v.slug.trim(), jokers: +v.jokers, cd_swaps: +v.cd_swaps, subs: +v.subs });
@@ -598,11 +635,29 @@ document.addEventListener('click', e => {
     if (!confirmTwice(el, `Tap again to remove ${el.dataset.email} as host`)) return;
     return act(async () => { await store.removeHost(el.dataset.email); hosts = await store.listHosts(); }, 'Host removed.');
   }
-  if (a === 'rulesedit' || a === 'rulescancel') { ui.editRules = a === 'rulesedit'; render(); return; }
+  if (a === 'rulesedit' || a === 'rulescancel') { ui.editRules = a === 'rulesedit'; ui.rulesDraft = null; render(); return; }
   if (a === 'rulesreset') {
     if (!confirmTwice(el, 'Tap again: replaces your text with the standard rules')) return;
-    return act(async () => { await store.updateSeason(S.season.id, { rules: null }); ui.editRules = false; }, 'The standard rules are back.');
+    return act(async () => { await store.updateSeason(S.season.id, { rules: null }); ui.editRules = false; ui.rulesDraft = null; }, 'The standard rules are back.');
   }
+  if (a === 'rulesclear') {
+    if (!confirmTwice(el, 'Tap again to empty the editor')) return;
+    const ed = $('#rulesed'); ed.innerHTML = '<p><br></p>'; ui.rulesDraft = ed.innerHTML; ed.focus(); el.textContent = 'Clear all'; delete el.dataset.armed; return;
+  }
+  if (a === 'fmt') {
+    const c = el.dataset.cmd, ed = $('#rulesed');
+    ed.focus();
+    if (c === 'h3' || c === 'p') document.execCommand('formatBlock', false, c);
+    else document.execCommand(c, false, null);
+    ui.rulesDraft = ed.innerHTML;
+    return;
+  }
+  if (a === 'rulessave') {
+    const html = sanitizeHtml($('#rulesed').innerHTML), empty = !new DOMParser().parseFromString(html, 'text/html').body.textContent.trim();
+    return act(async () => { await store.updateSeason(S.season.id, { rules: empty ? null : html }); ui.editRules = false; ui.rulesDraft = null; },
+      empty ? 'The rules were empty, so the standard rules are shown.' : 'Rules saved. Players and captains see the new rules.');
+  }
+  if (a === 'jump') { document.getElementById(el.dataset.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
   if (a === 'waive') return act(() => store.setLate(el.dataset.f, teamId(+el.dataset.t), false), 'Late penalty waived.');
   if (a === 'delseason') {
     if (!confirmTwice(el, 'Tap again to delete this season')) return;
@@ -627,7 +682,9 @@ function parseHash() {
 
 async function route() {
   const h = parseHash(), changed = h.slug && h.slug !== ui.slug;
+  const newView = h.view !== ui.view;
   ui.view = h.view;
+  if (h.view !== 'rules') { ui.editRules = false; ui.rulesDraft = null; }
   if (h.slug) ui.slug = h.slug;
   if (changed) { try { await reload(); } catch (e) { say(e.message, true); } }
   pick();
@@ -637,6 +694,8 @@ async function route() {
   }
   if (ui.view === 'player' && S && myTeam() != null) ui.t = myTeam();
   render();
+  // A new tab starts at its top, below the sticky tab bar. Bring the selected tab into view in the bar.
+  if (newView) { window.scrollTo(0, Math.min(scrollY, $('#top').offsetHeight)); $('#nav a.on')?.scrollIntoView({ block: 'nearest', inline: 'center' }); }
 }
 
 async function boot() {
@@ -660,6 +719,7 @@ async function boot() {
   if (store.demo) $('#foot').innerHTML = `Demo mode: sample data in this browser only. Add the Supabase keys in js/config.js to use the shared league database. <button class="ghost sm" data-act="demoreset">Reset demo data</button>`;
   store.onAuth(boot);
   addEventListener('hashchange', route);
-  addEventListener('focus', () => { if (S && Date.now() - loadedAt > 30000) reload().then(render).catch(() => {}); });
+  // Refresh after 30 s away, but never while a host is editing the rules (it would move the cursor).
+  addEventListener('focus', () => { if (S && !ui.editRules && Date.now() - loadedAt > 30000) reload().then(render).catch(() => {}); });
   boot();
 })();

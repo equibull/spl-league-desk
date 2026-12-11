@@ -287,11 +287,13 @@ export const activeRound = S => {
 };
 
 // Roster text: one player per line: team, player, lichess, pot[, email[, captain[, telegram]]]
+// Columns are separated by commas, or by tabs (rows copied from Google Sheets or Excel).
 // The captain column is "c", "y", "yes", "captain" or "true". Telegram is the @username, with or without "@".
 export function parseRoster(text) {
   const rows = [];
   for (const line of text.split(/\r?\n/)) {
-    const c = line.split(',').map(x => x.trim());
+    // Commas, or tabs when the rows are pasted from a spreadsheet.
+    const c = line.split(line.includes('\t') ? '\t' : ',').map(x => x.trim());
     if (c.length < 4 || !c[0] || c[3].toLowerCase() === 'pot') continue;
     const pot = c[3].toUpperCase();
     if (!/^[ABCD]$/.test(pot)) return { error: 'Unknown pot on line: ' + line };

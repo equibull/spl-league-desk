@@ -60,7 +60,7 @@ create table seasons (
   board_points numeric[] not null default '{4,3.5,3,2.5}' check (cardinality(board_points) = 4),
   bonus_places int[] not null default '{4,4,2,2,1,1,0,0}',
   late_penalty numeric not null default 1 check (late_penalty >= 0),   -- team points lost per late lineup
-  rules text,                                  -- rules text written by the hosts; null = the app's standard rules
+  rules text,                                  -- rules written by the hosts (HTML, cleaned by js/sanitize.js; older rows: plain text); null = the app's standard rules
   notes text,
   created_at timestamptz not null default now()
 );

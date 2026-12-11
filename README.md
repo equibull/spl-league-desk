@@ -52,6 +52,19 @@ Before the league starts, the hosts run practice rounds, normally 2.
   ```
   To remove one: `update hosts set permanent = false where email = '...';` then delete the row.
 
+## Season rules
+
+- Each season shows the standard rules, built from its settings (Jokers, 3 C/D options, substitutions, late penalty).
+- A host can replace them: **Rules** tab → **Edit rules**. Copy the rules from Word or Google Docs and paste them. The editor keeps headings, paragraphs, bulleted and numbered lists, bold, italic, underline, strikethrough, links and tables.
+- The editor removes fonts, sizes, colours, images, scripts and every other attribute (`js/sanitize.js`). The app cleans the rules again each time it shows them.
+- **Use the standard rules again** removes the custom text.
+
+## Phones
+
+- Every tab works on a phone, from 360 px wide. The tab bar stays at the top of the screen while the page scrolls.
+- A host can create and set up a season on a phone. The **Setup** tab has buttons that jump to each section.
+- To paste the roster, copy the rows from Google Sheets or Excel. Columns separated by tabs or by commas both work.
+
 ## Telegram bot
 
 The bot works only in the league's Telegram group. It runs 5 times a day, at 09:00, 12:00, 15:00, 18:00 and 21:00 IST, as a GitHub Actions job (`bot/bot.mjs`).
@@ -144,9 +157,9 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
 ## Start a season
 
 1. Sign in with a host email. The sign-in link arrives by email.
-2. **Seasons** tab → **Start a new season**: name, short name, Joker / 3 C/D / substitution limits.
+2. **Seasons** tab → **Start a new season**: name, Joker / 3 C/D / substitution limits. The app fills in the short name from the name.
 3. **Setup** tab → paste the roster, one player per line:
-   `team, player, lichess username, pot (A–D), email, c, @telegram` — `c` marks the captain.
+   `team, player, lichess username, pot (A–D), email, c, @telegram` — `c` marks the captain. Rows copied from a spreadsheet with these 7 columns also work.
 4. **Import roster**. Each team needs 6 players: 3 A/B and 3 C/D. The number of teams must be even.
 5. **Generate fixtures**. Set the two playing days of each round, and each match's colour code from the colour table.
 6. Optional: **Add mock round 1** and **Add mock round 2**, set their playing days, and announce them. Captains and players can now sign in and play them.
@@ -162,6 +175,7 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
 | `js/app.js` | Screens and user actions |
 | `js/rules.js` | League rules: lineups, substitutions, scoring, standings, coverage, slots, round status, roster checks |
 | `js/data.js` | Supabase store and the browser-only demo store |
+| `js/sanitize.js` | Cleans rules pasted from Word or Google Docs to safe HTML |
 | `js/config.js` | Supabase URL and anon key |
 | `supabase/schema.sql` | Tables, one-season rule, season and round locks, row level security, write functions |
 | `bot/bot.mjs`, `bot/parse.mjs` | Telegram bot: reminders and result reading |

@@ -17,12 +17,13 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; min-width: 0; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Inter, system-ui, sans-serif; overflow-x: clip; }
 h1, h2, h3 { font-family: Archivo, Inter, sans-serif; font-weight: 800; line-height: 1.05; text-wrap: balance; margin: 0 0 .4em; }
 h1 { font-size: clamp(30px, 5vw, 44px); } h2 { font-size: 28px; } h3 { font-size: 20px; margin-top: 28px; }
 a { color: var(--wood); }
 .band { padding: clamp(20px, 3.5vw, 40px) max(5vw, 16px); max-width: 1240px; margin: auto; }
-.scroll { overflow-x: auto; }
+.scroll { overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 .hd { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: flex-end; }
@@ -31,16 +32,21 @@ a { color: var(--wood); }
 .who { display: flex; gap: 8px; align-items: center; font-size: 14px; color: var(--mute); flex-wrap: wrap; }
 .who select, .who input { width: auto; max-width: 240px; }
 .checker { height: 14px; background: repeating-conic-gradient(var(--sq) 0 25%, var(--wood) 0 50%) 0 0/28px 28px; }
-nav { display: flex; gap: 2px; padding: 0 max(5vw, 16px); border-bottom: 1px solid var(--line); }
+/* The tab bar stays at the top while the page scrolls, so every tab is one tap away on a phone. */
+nav { display: flex; gap: 2px; padding: 0 max(5vw, 16px); border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; z-index: 10; background: var(--bg); scrollbar-width: none; }
+nav::-webkit-scrollbar { display: none; }
+h2[id], h3[id], input, select, textarea, .rulesed { scroll-margin-top: 72px; scroll-margin-bottom: 24px; }
 nav a { flex: none; padding: 12px 14px; color: var(--mute); text-decoration: none; font-weight: 600; border-bottom: 3px solid transparent; }
 nav a.on { color: var(--ink); border-color: var(--wood); }
 
 button, select, input, textarea { font: inherit; font-size: 16px; color: inherit; }
+button, a, select, summary { touch-action: manipulation; }
 button { min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--ink); background: var(--ink); color: var(--bg); font-weight: 600; cursor: pointer; }
 button.sm { min-height: 36px; padding: 0 12px; font-size: 14px; }
 button.ghost, .chips button { background: transparent; color: var(--ink); border-color: var(--line); }
 button.danger { color: var(--bad); border-color: var(--bad); }
-.chips { display: flex; gap: 6px; margin: 12px 0 18px; }
+.chips { display: flex; gap: 6px; margin: 12px 0 18px; overscroll-behavior-x: contain; }
 .chips button { flex: none; min-width: 52px; }
 /* Round status: completed = green, in progress = wood, upcoming = plain outline. Selected = thick underline bar. */
 .rs-done { --rs-bg: var(--done-bg); --rs-ink: var(--ok); --rs-line: var(--ok); }
@@ -113,6 +119,8 @@ textarea { width: 100%; border: 1px solid var(--line); border-radius: 8px; paddi
 .cfg { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; align-items: end; }
 .fxr { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
 .fxm { display: grid; grid-template-columns: minmax(0, 1fr) 64px; gap: 6px; align-items: center; font-size: 14px; }
+.fxm.day { grid-template-columns: 48px minmax(0, 1fr); }
+.fxm.day input { min-width: 0; }
 footer { color: var(--mute); font-size: 14px; border-top: 1px solid var(--line); }
 @media (max-width: 600px) {
   .bd { grid-template-columns: 38px minmax(0, 1fr) 90px; }
@@ -121,6 +129,20 @@ footer { color: var(--mute); font-size: 14px; border-top: 1px solid var(--line);
 }
 /* Rules tab */
 .rulesdoc h3 { margin-top: 1.4em; }
+.rulesdoc ul, .rulesdoc ol { margin: .4em 0 0; padding-left: 1.4em; line-height: 1.55; max-width: 72ch; }
+.rulesdoc li { margin: .25em 0; }
+.rulesdoc h2:not(:first-child) { font-size: 24px; margin-top: 1.2em; }
+.rulesdoc h4 { margin: 1em 0 .3em; font-size: 17px; }
+.rulesdoc strong { font-weight: 700; }
+.rulesdoc em { font-style: italic; font-size: inherit; color: inherit; }
+.rulesdoc blockquote { margin: .6em 0; padding-left: 12px; border-left: 3px solid var(--line); color: var(--mute); }
+.rulesdoc table { width: auto; max-width: 100%; display: block; overflow-x: auto; margin: .6em 0; }
+.rulesdoc td, .rulesdoc th { text-align: left; white-space: normal; border: 1px solid var(--line); vertical-align: top; }
+.rulesbody, .rulesed { overflow-wrap: anywhere; }
+.rtb { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 8px; position: sticky; top: 48px; z-index: 5; background: var(--bg); padding: 6px 0; }
+.rulesed.rich { min-height: 50vh; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; background: var(--bg); outline-offset: 2px; }
+.rulesed.rich:focus { border-color: var(--wood); }
+.jump { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
 ul.rules { margin: .4em 0 0; padding-left: 1.2em; line-height: 1.55; max-width: 72ch; }
 ul.rules li { margin: .25em 0; }
 textarea.rulesed { width: 100%; font: 15px/1.5 Inter, sans-serif; }

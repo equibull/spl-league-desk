@@ -397,6 +397,19 @@ describe('parseRoster / validateRoster', () => {
     assert.equal(r.rows[1].captain, false);
     assert.equal(r.rows[0].email, 'u00@x.org');
   });
+  test('rows pasted from a spreadsheet (tab separated, header "Pot") pass', () => {
+    const tsv = lines().split('\n').map(l => l.split(',').join('\t')).join('\n').replace('pot', 'Pot');
+    const r = parseRoster(tsv);
+    assert.equal(r.error, null);
+    assert.equal(r.rows.length, 48);
+    assert.equal(r.rows[0].captain, true);
+    assert.equal(r.rows[0].lichess, 'user_0_0');
+  });
+  test('a comma inside a spreadsheet cell does not split it', () => {
+    const r = parseRoster(lines(8, (row, t, k) => { if (t === 0 && k === 1) row[1] = 'Rao, Kiran'; }).split('\n').map(l => l.replace('Rao, Kiran', 'Rao; Kiran').split(',').join('\t').replace('Rao; Kiran', 'Rao, Kiran')).join('\n'));
+    assert.equal(r.error, null);
+    assert.equal(r.rows[1].name, 'Rao, Kiran');
+  });
   test('CRLF and header line handled', () => {
     const r = parseRoster(lines().replace(/\n/g, '\r\n'));
     assert.equal(r.error, null);
