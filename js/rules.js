@@ -371,7 +371,8 @@ export function mockPairs(n, rnd = Math.random) {
   return out;
 }
 
-export const fmt = x => (x % 1 ? x.toFixed(1) : String(x));
+// Points come in quarters (a draw on board 4 = 1.25), so show up to 2 decimals: 79.25, 8.5, 4.
+export const fmt = x => String(Math.round(x * 100) / 100);
 
 // ------------------------------------------------------------------ playoffs (added 11 Dec 2026)
 // Playoff stage k is stored as round PLAYOFF_BASE + k. Each stage holds the matches that can be played at the
