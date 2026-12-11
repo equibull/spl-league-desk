@@ -35,7 +35,8 @@ export function roundRobin(n) {
 export const bonusPts = (S, place) => (place ? S.season.bonusPlaces[place - 1] ?? 0 : 0);
 
 // Colour code 1: home team is White on boards 1 and 4, Black on 2 and 3. Code 2: reverse.
-export const homeWhite = (f, b) => (f.col === 1) === (b === 0 || b === 3);
+// Playoffs (6 boards): code 1 also gives the home team Black on board 5 and White on board 6.
+export const homeWhite = (f, b) => (f.col === 1) === (b === 0 || b === 3 || b === 5);
 
 export const fixIdx = (S, t, r) => S.fixtures[r].findIndex(f => f.h === t || f.a === t);
 export const abCount = (S, b) => b.filter(x => x && grp(S.pm[x]) === 'AB').length;
@@ -97,8 +98,19 @@ function validateMock(S, t, b) {
   return { ok: !e.length, e, n, kind: 'mock' };
 }
 
+// Playoff lineup: all 6 players of the team, one per board, in the captain's order.
+function validatePlayoff(S, t, b) {
+  const e = [], f = b.filter(Boolean), n = S.teams[t].players.length;
+  if (f.length < b.length || b.length !== 6) e.push('Pick a player for all 6 boards.');
+  if (new Set(f).size !== f.length) e.push('The same player is on two boards.');
+  if (f.some(id => S.pm[id]?.t !== t)) e.push('A player on this lineup is not on the team.');
+  if (!e.length && n !== 6) e.push(`The team has ${n} players, but a playoff lineup needs all 6.`);
+  return { ok: !e.length, e, n: e.length ? [] : ['All 6 players play. Valid.'], kind: 'playoff' };
+}
+
 export function validateLineup(S, t, r, b) {
   if (S.isMock) return validateMock(S, t, b);
+  if (S.isPlayoff) return validatePlayoff(S, t, b);
   const e = [], n = [], f = b.filter(Boolean), cfg = S.season.cfg;
   if (f.length < 4) e.push('Pick a player for all 4 boards.');
   if (new Set(f).size !== f.length) e.push('The same player is on two boards.');
@@ -120,6 +132,7 @@ export function validateLineup(S, t, r, b) {
 export function checkSubstitution(S, t, r, board, inId) {
   const L = S.lineups[t + '|' + r];
   if (!L) return 'There is no lineup to change.';
+  if (S.isPlayoff) return 'All 6 players play in a playoff match. Use a Destiny Swap to change boards.';
   if (S.isMock) { // no limit, no pool rule
     if (board == null || board < 0 || board > 3) return 'Pick a board.';
     if (!inId || S.pm[inId]?.t !== t) return 'Pick a replacement from your team.';
@@ -133,23 +146,42 @@ export function checkSubstitution(S, t, r, board, inId) {
   nb[board] = inId;
   const v = validateLineup(S, t, r, nb);
   if (!v.ok) return v.e[0];
-  if (grp(S.pm[out]) !== grp(S.pm[inId]) && v.kind !== 'joker')
-    return 'A substitute must come from the same pool group (A/B or C/D) unless the Joker is used.';
+  // Cross-group is allowed when the lineup becomes 3 A/B + 1 C/D: a Joker, or an earned 3 A/B option
+  // (decision of 11 Dec 2026; same rule as make_substitution() in the database).
+  if (grp(S.pm[out]) !== grp(S.pm[inId]) && v.kind !== 'joker' && v.kind !== 'reward')
+    return 'A substitute must come from the same pool group (A/B or C/D) unless the Joker or an earned 3 A/B option is used.';
   return null;
 }
 
 // A board without a result when the round is closed is discarded: 0 points for both players.
 export const roundClosed = (S, r) => S.season.status === 'completed' || !!S.rounds?.[r]?.closed;
 
+// Forfeit (decisions of 11 Dec 2026): a team that never sends its lineup forfeits, once a host confirms it
+// (fixtures.forfeit = 'h', 'a' or 'both': the side that forfeits). The opponent wins every board; a double
+// forfeit is a loss for both with 0 board points. Until the host confirms, the match is not scored.
+// Mock rounds are optional, so they have no forfeits.
+export const forfeit = (S, r, i) => (S.isMock ? null : S.fixtures[r]?.[i]?.ff || null);
+
+// The side a host may declare forfeit: the lineup deadline has passed and that team's lineup is missing.
+export function forfeitDue(S, r, i, now = Date.now()) {
+  const f = S.fixtures[r]?.[i];
+  if (!f || S.isMock || f.ff || !revealed(S, r, now)) return null;
+  const has = t => (S.submitted ? S.submitted.has(t + '|' + r) : !!S.lineups[t + '|' + r]);
+  const h = has(f.h), a = has(f.a);
+  return h && a ? null : !h && !a ? 'both' : !h ? 'h' : 'a';
+}
+
 export function matchScore(S, r, i) {
   const f = S.fixtures[r]?.[i], sub = S.submitted;
   const both = !!f && (sub ? sub.has(f.h + '|' + r) && sub.has(f.a + '|' + r) : !!(S.lineups[f.h + '|' + r] && S.lineups[f.a + '|' + r]));
   const bp = S.season.bp, closed = roundClosed(S, r) && both;
+  const ff = forfeit(S, r, i);
+  if (ff) { const all = bp.reduce((x, y) => x + y, 0); return { h: ff === 'a' ? all : 0, a: ff === 'h' ? all : 0, done: true, forfeit: ff }; }
   // Mock rounds: a board with an empty side has no game and is left out.
   const Lh = f && S.lineups[f.h + '|' + r], La = f && S.lineups[f.a + '|' + r];
   const noGame = b => !!(S.isMock && Lh && La && (!Lh.b[b] || !La.b[b]));
-  const games = [0, 1, 2, 3].filter(b => !noGame(b)).length;
-  const res = [0, 1, 2, 3].map(b => (noGame(b) ? '' : (S.results[r + '|' + i] || [])[b] || (closed ? 'X' : '')));
+  const B = bp.map((_, b) => b), games = B.filter(b => !noGame(b)).length;
+  const res = B.map(b => (noGame(b) ? '' : (S.results[r + '|' + i] || [])[b] || (closed ? 'X' : '')));
   let h = 0, a = 0, n = 0;
   res.forEach((x, b) => {
     if (!x) return;
@@ -172,7 +204,9 @@ export function standings(S, live = false) {
     if (!s.done) { if (live) { rows[f.h].BP += s.h; rows[f.a].BP += s.a; rows[f.h].live = rows[f.a].live = true; } return; }
     const H = rows[f.h], A = rows[f.a];
     H.P++; A.P++; H.BP += s.h; A.BP += s.a;
-    if (s.h > s.a) { H.W++; A.L++; } else if (s.h < s.a) { A.W++; H.L++; } else { H.D++; A.D++; }
+    if (s.forfeit === 'both') { H.L++; A.L++; H.ff = (H.ff || 0) + 1; A.ff = (A.ff || 0) + 1; }
+    else if (s.forfeit) { const x = s.forfeit === 'h' ? H : A; x.ff = (x.ff || 0) + 1; if (x === H) { A.W++; H.L++; } else { H.W++; A.L++; } }
+    else if (s.h > s.a) { H.W++; A.L++; } else if (s.h < s.a) { A.W++; H.L++; } else { H.D++; A.D++; }
   }));
   const pen = S.season.latePenalty ?? 1;
   rows.forEach(x => { x.pen = x.late * pen; x.Pts = 2 * x.W + x.D + x.bonus - x.pen; });
@@ -324,9 +358,9 @@ export function validateRoster(rows) {
 
 // Mock round m (0-based) is stored as round m - 100 in the database, so it sorts before league round 0.
 export const MOCK_BASE = -100;
-export const dbRound = (S, r) => (S.isMock ? r + MOCK_BASE : r);
-export const roundLabel = (S, r) => (S.isMock ? `Mock round ${r + 1}` : `Round ${r + 1}`);
-export const roundShort = (S, r) => (S.isMock ? `M${r + 1}` : `R${r + 1}`);
+export const dbRound = (S, r) => (S.isMock ? r + MOCK_BASE : S.isPlayoff ? r + PLAYOFF_BASE : r);
+export const roundLabel = (S, r) => (S.isMock ? `Mock round ${r + 1}` : S.isPlayoff ? `Playoff stage ${r + 1}` : `Round ${r + 1}`);
+export const roundShort = (S, r) => (S.isMock ? `M${r + 1}` : S.isPlayoff ? `P${r + 1}` : `R${r + 1}`);
 
 // Pairs teams for a mock round: a shuffled order, then 1 v 2, 3 v 4, ... rnd = random function.
 export function mockPairs(n, rnd = Math.random) {
@@ -338,3 +372,126 @@ export function mockPairs(n, rnd = Math.random) {
 }
 
 export const fmt = x => (x % 1 ? x.toFixed(1) : String(x));
+
+// ------------------------------------------------------------------ playoffs (added 11 Dec 2026)
+// Playoff stage k is stored as round PLAYOFF_BASE + k. Each stage holds the matches that can be played at the
+// same time. The host sets the format and the number of teams per season (seasons.playoff_format, playoff_teams).
+// All 6 players of each team play, on 6 boards (seasons.playoff_board_points).
+export const PLAYOFF_BASE = 100;
+export const PLAYOFF_FORMATS = {
+  none: 'No playoffs',
+  knockout: 'Knockout: semi-finals, then the final (2, 4 or 8 teams)',
+  stepladder: 'Step ladder: the top team waits in the final; the others play up a ladder (2 to 8 teams)',
+  page: 'Qualifier, Eliminator, Redemption, Final (IPL style, 4 teams)',
+};
+export const playoffSizes = fmt => ({ none: [0], knockout: [2, 4, 8], stepladder: [2, 3, 4, 5, 6, 7, 8], page: [4] }[fmt] || [0]);
+
+// The bracket: [{key, name, stage, h, a}], h and a = {seed: n} | {win: key} | {lose: key}. Home = the h side.
+export function playoffPlan(fmt, n) {
+  if (!playoffSizes(fmt).includes(n) || !n) return [];
+  const m = (key, name, stage, h, a) => ({ key, name, stage, h, a });
+  const seed = x => ({ seed: x }), win = k => ({ win: k }), lose = k => ({ lose: k });
+  if (fmt === 'page') return [
+    m('Q', 'Qualifier', 0, seed(1), seed(2)), m('E', 'Eliminator', 0, seed(3), seed(4)),
+    m('R', 'Redemption', 1, lose('Q'), win('E')), m('F', 'Final', 2, win('Q'), win('R'))];
+  if (fmt === 'stepladder') {
+    const out = [];
+    for (let k = 0; k < n - 1; k++) {
+      const top = n - 1 - k, last = k === n - 2;
+      out.push(m(last ? 'F' : 'L' + (k + 1), last ? 'Final' : `Eliminator ${k + 1}`, k, seed(top), k ? win('L' + k) : seed(n)));
+    }
+    return out;
+  }
+  // knockout: 1 v n, then the winners meet; seeds 1 and 2 can only meet in the final.
+  const order = n === 8 ? [1, 8, 4, 5, 2, 7, 3, 6] : n === 4 ? [1, 4, 2, 3] : [1, 2];
+  const out = [];
+  let prev = [], stage = 0;
+  const names = { 8: ['Quarter-final', 'Semi-final', 'Final'], 4: ['Semi-final', 'Final'], 2: ['Final'] }[n];
+  for (let k = 0; k < order.length; k += 2) prev.push(m(`${names[0][0]}${k / 2 + 1}`, names.length > 1 ? `${names[0]} ${k / 2 + 1}` : 'Final', 0, seed(order[k]), seed(order[k + 1])));
+  out.push(...prev);
+  while (prev.length > 1) {
+    stage++;
+    const next = [];
+    for (let k = 0; k < prev.length; k += 2) {
+      const fin = prev.length === 2;
+      next.push(m(fin ? 'F' : `${names[stage][0]}${k / 2 + 1}`, fin ? 'Final' : `${names[stage]} ${k / 2 + 1}`, stage, win(prev[k].key), win(prev[k + 1].key)));
+    }
+    out.push(...next);
+    prev = next;
+  }
+  return out;
+}
+
+// Playoffs start only after every league round is closed and both team battles have a place for every team.
+export function leagueFinished(LG) {
+  const rounds = LG.fixtures.length && LG.fixtures.every((_, r) => roundClosed(LG, r));
+  const battles = LG.teams.every((_, t) => (LG.bonus[t] || [])[0] && (LG.bonus[t] || [])[1]);
+  return { ok: !!rounds && battles, rounds: !!rounds, battles };
+}
+
+// Winner of a playoff match: 'h', 'a' or null. Forfeit first; then board points; on equal board points,
+// the first tiebreak game that is not drawn.
+export function playoffWinner(P, r, i) {
+  const s = matchScore(P, r, i);
+  if (s.forfeit) return s.forfeit === 'h' ? 'a' : s.forfeit === 'a' ? 'h' : null;
+  if (!s.done) return null;
+  if (s.h !== s.a) return s.h > s.a ? 'h' : 'a';
+  const g = (P.tiebreaks[r + '|' + i] || []).find(x => x?.res === 'H' || x?.res === 'A');
+  return g ? (g.res === 'H' ? 'h' : 'a') : null;
+}
+export const playoffTied = (P, r, i) => { const s = matchScore(P, r, i); return s.done && !s.forfeit && s.h === s.a; };
+
+// Resolves the bracket: each plan match with its teams (index or null), its fixture slot and its winner.
+// seeds = team indexes in league order (seed 1 first).
+export function playoffBracket(LG, seeds) {
+  const P = LG.po, s = LG.season, plan = playoffPlan(s.poFormat, s.poTeams), done = {};
+  const at = (stage, key) => plan.filter(x => x.stage === stage).findIndex(x => x.key === key);
+  const out = plan.map(x => ({ ...x, slot: at(x.stage, x.key) }));
+  const team = (src) => {
+    if (src.seed) return seeds[src.seed - 1] ?? null;
+    const d = done[src.win || src.lose];
+    if (!d || d.winner == null) return null;
+    return src.win ? d.winner : d.loser;
+  };
+  out.forEach(x => {
+    const f = P.fixtures[x.stage]?.[x.slot];
+    x.ht = team(x.h); x.at = team(x.a); x.fixture = f || null;
+    const w = f ? playoffWinner(P, x.stage, x.slot) : null;
+    x.winner = w ? (w === 'h' ? f.h : f.a) : null;
+    x.loser = w ? (w === 'h' ? f.a : f.h) : null;
+    done[x.key] = x;
+  });
+  const fin = out[out.length - 1];
+  return { matches: out, champion: fin?.winner ?? null };
+}
+
+// League appearances: the number of league matches a player played (lineup after substitutions).
+export function leagueGames(LG, pid) {
+  const t = LG.pm[pid]?.t;
+  return LG.fixtures.reduce((n, _, r) => n + (LG.lineups[t + '|' + r]?.b.includes(pid) ? 1 : 0), 0);
+}
+
+// Tiebreak game g (0-based) of a drawn playoff match: the players of team t who may play it.
+// Rule: the player with the fewest league games plays first; after a drawn tiebreak game, the next fewest.
+// When two or more players share the fewest games, the captain picks one of them.
+export function tiebreakCandidates(LG, r, i, t, g) {
+  const P = LG.po, f = P.fixtures[r][i], side = f.h === t ? 'hp' : 'ap';
+  const used = (P.tiebreaks[r + '|' + i] || []).slice(0, g).map(x => x?.[side]).filter(Boolean);
+  const left = LG.teams[t].players.filter(p => !used.includes(p.id)).map(p => ({ ...p, games: leagueGames(LG, p.id) }));
+  if (!left.length) return [];
+  const min = Math.min(...left.map(p => p.games));
+  return left.filter(p => p.games === min);
+}
+
+// Destiny Swap: a team swaps the boards of two of its own players within 2 hours after the playoff lineups
+// are shown (the later of the deadline and the second lineup). seasons.destiny_swaps per team per season.
+export const DESTINY_HOURS = 2;
+export const destinyUsed = (P, t) => P.destiny.filter(x => x.t === t).length;
+export function destinyWindow(P, r, i, now = Date.now()) {
+  const f = P.fixtures[r][i], rev = revealAt(P, r);
+  const th = P.sentAt[f.h + '|' + r], ta = P.sentAt[f.a + '|' + r];
+  if (!rev || !th || !ta) return { open: false, why: 'Both lineups must be in and shown first.' };
+  const start = Math.max(rev.getTime(), Date.parse(th), Date.parse(ta)), end = start + DESTINY_HOURS * 3600e3;
+  if (now < start) return { open: false, why: 'The lineups are not shown yet.', start, end };
+  return now < end ? { open: true, start, end } : { open: false, why: 'The 2 hours for a Destiny Swap have passed.', start, end };
+}

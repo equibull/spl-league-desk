@@ -4,3 +4,4 @@ node_modules/
 .claude/settings.local.json
 .claude/
 HANDOFF*.md
+tests/season1-players.mjs

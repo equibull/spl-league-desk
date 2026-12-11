@@ -1,7 +1,7 @@
 // Data layer. Two stores with the same API:
 //   SupabaseStore: the shared league database (production).
 //   DemoStore:     sample data in this browser only, used when js/config.js has no Supabase keys.
-import { roundRobin, grp, revealed, walk, resultsOpen, MOCK_BASE, mockPairs } from './rules.js';
+import { roundRobin, grp, revealed, walk, resultsOpen, MOCK_BASE, PLAYOFF_BASE, mockPairs, tiebreakCandidates, leagueFinished, playoffTied, destinyWindow } from './rules.js';
 
 // Turns database rows of one season into the state shape that rules.js reads.
 export function buildState(rows) {
@@ -10,6 +10,8 @@ export function buildState(rows) {
     id: s.id, name: s.name, slug: s.slug, status: s.status, notes: s.notes || '', rules: s.rules ?? null,
     cfg: { jokers: s.jokers, cdSwaps: s.cd_swaps, subs: s.subs }, latePenalty: Number(s.late_penalty ?? 1),
     bp: s.board_points.map(Number), bonusPlaces: s.bonus_places.map(Number),
+    poFormat: s.playoff_format || 'none', poTeams: Number(s.playoff_teams ?? 0), destinySwaps: Number(s.destiny_swaps ?? 2),
+    pbp: (s.playoff_board_points || [4, 3.5, 3, 2.5, 2, 2]).map(Number),
   };
   const teams = [...rows.teams].sort((a, b) => a.name.localeCompare(b.name))
     .map(t => ({ id: t.id, name: t.name, captainId: t.captain_id, players: [] }));
@@ -23,16 +25,18 @@ export function buildState(rows) {
     pm[p.id] = { ...p, t };
   });
   teams.forEach(t => t.players.sort((a, b) => a.pot.localeCompare(b.pot) || a.name.localeCompare(b.name)));
-  // League rounds (round >= 0) go to the main state. Mock rounds (round < 0) go to state.mock,
-  // indexed from 0 (Mock round 1). Every lookup below routes a row to its own part by its fixture.
-  const part = () => ({ fixtures: [], lineups: {}, submitted: new Set(), late: new Set(), rounds: [], results: {}, urls: {}, sources: {}, slots: {} });
-  const L = part(), M = part(), fx = {};
+  // League rounds (0 to 99) go to the main state. Mock rounds (round < 0) go to state.mock, indexed from 0
+  // (Mock round 1). Playoff stages (round >= 100) go to state.po, indexed from 0. Every lookup below routes
+  // a row to its own part by its fixture.
+  const part = () => ({ fixtures: [], lineups: {}, submitted: new Set(), late: new Set(), sentAt: {}, rounds: [], results: {}, urls: {}, sources: {}, slots: {} });
+  const L = part(), M = part(), PO = { ...part(), tiebreaks: {}, destiny: [] }, fx = {};
+  const partOf = round => (round < 0 ? [M, MOCK_BASE] : round >= PLAYOFF_BASE ? [PO, PLAYOFF_BASE] : [L, 0]);
   [...rows.fixtures].sort((a, b) => a.round - b.round || a.slot - b.slot).forEach(f => {
-    const mock = f.round < 0, r = mock ? f.round - MOCK_BASE : f.round, P = mock ? M : L;
-    (P.fixtures[r] ||= [])[f.slot] = { id: f.id, h: tIdx[f.home_team], a: tIdx[f.away_team], col: f.colour };
-    fx[f.id] = { r, i: f.slot, mock };
+    const [P, base] = partOf(f.round), r = f.round - base;
+    (P.fixtures[r] ||= [])[f.slot] = { id: f.id, h: tIdx[f.home_team], a: tIdx[f.away_team], col: f.colour, ff: f.forfeit || null };
+    fx[f.id] = { r, i: f.slot, P, mock: P === M };
   });
-  const at = id => { const x = fx[id]; return x && { ...x, P: x.mock ? M : L }; };
+  const at = id => fx[id];
   rows.lineups.forEach(l => {
     const x = at(l.fixture_id);
     if (x) x.P.lineups[tIdx[l.team_id] + '|' + x.r] = { b: [...l.boards], subs: [] };
@@ -48,9 +52,10 @@ export function buildState(rows) {
     const x = at(s.fixture_id);
     if (!x) return;
     x.P.submitted.add(tIdx[s.team_id] + '|' + x.r);
-    if (s.late && !x.mock) x.P.late.add(tIdx[s.team_id] + '|' + x.r);
+    if (s.submitted_at) x.P.sentAt[tIdx[s.team_id] + '|' + x.r] = s.submitted_at;
+    if (s.late && x.P === L) x.P.late.add(tIdx[s.team_id] + '|' + x.r);
   });
-  [[L, 0], [M, MOCK_BASE]].forEach(([P, base]) => {
+  [[L, 0], [M, MOCK_BASE], [PO, PLAYOFF_BASE]].forEach(([P, base]) => {
     P.rounds = P.fixtures.map((_, r) => {
       const y = rows.rounds.find(z => z.round === r + base);
       return { day1: y?.day1 || '', day2: y?.day2 || '', closed: !!y?.closed };
@@ -60,7 +65,7 @@ export function buildState(rows) {
     const x = at(y.fixture_id);
     if (!x) return;
     const k = x.r + '|' + x.i;
-    (x.P.results[k] ||= ['', '', '', ''])[y.board] = y.outcome;
+    (x.P.results[k] ||= (x.P === PO ? ['', '', '', '', '', ''] : ['', '', '', '']))[y.board] = y.outcome;
     if (y.game_url) (x.P.urls[k] ||= [])[y.board] = y.game_url;
     if (y.source === 'telegram') (x.P.sources[k] ||= [])[y.board] = 'telegram';
   });
@@ -75,8 +80,15 @@ export function buildState(rows) {
     const t = tIdx[x.team_id];
     if (t != null) (bonus[t] ||= ['', ''])[x.battle - 1] = x.place;
   });
+  // Playoff tiebreak games and Destiny Swaps.
+  (rows.tiebreaks || []).forEach(y => {
+    const x = at(y.fixture_id);
+    if (x) (PO.tiebreaks[x.r + '|' + x.i] ||= [])[y.game] = { hp: y.home_person || '', ap: y.away_person || '', res: y.outcome || '' };
+  });
+  (rows.destiny || []).forEach(y => { const x = at(y.fixture_id); if (x) PO.destiny.push({ t: tIdx[y.team_id], r: x.r, i: x.i, a: y.board_a, b: y.board_b }); });
   const shared = { season, teams, pm, tIdx, fx };
-  return { ...shared, ...L, bonus, isMock: false, mock: { ...shared, ...M, bonus: {}, isMock: true } };
+  return { ...shared, ...L, bonus, isMock: false, isPlayoff: false, mock: { ...shared, ...M, bonus: {}, isMock: true },
+    po: { ...shared, ...PO, season: { ...season, bp: season.pbp }, bonus: {}, isMock: false, isPlayoff: true } };
 }
 
 // ------------------------------------------------------------------ Supabase
@@ -130,19 +142,24 @@ export async function supabaseStore(url, key) {
         sb.from('rounds').select('*').eq('season_id', id).then(ok),
       ]);
       const ids = fixtures.map(f => f.id);
-      const [submitted, lineups, substitutions, results, slots] = await Promise.all([
+      const [submitted, lineups, substitutions, results, slots, tiebreaks, destiny] = await Promise.all([
         sb.rpc('submitted_lineups', { p_season: id }).then(ok),
         inFx(sb.from('lineups').select('*'), ids).then(ok),
         inFx(sb.from('substitutions').select('*'), ids).order('id').then(ok),
         inFx(sb.from('results').select('*'), ids).then(ok),
         inFx(sb.from('slots').select('*'), ids).then(ok),
+        inFx(sb.from('tiebreaks').select('*'), ids).then(ok),
+        inFx(sb.from('destiny_swaps').select('*'), ids).order('id').then(ok),
       ]);
-      return buildState({ season, teams, players, fixtures, rounds, submitted, lineups, substitutions, results, slots, bonus });
+      return buildState({ season, teams, players, fixtures, rounds, submitted, lineups, substitutions, results, slots, bonus, tiebreaks, destiny });
     },
     async submitLineup(fixture, team, boards) { ok(await sb.rpc('submit_lineup', { p_fixture: fixture, p_team: team, p_boards: boards })); },
     async substitute(fixture, team, board, inId) { ok(await sb.rpc('make_substitution', { p_fixture: fixture, p_team: team, p_board: board, p_in: inId })); },
     async setSlots(fixture, team, board, times) { ok(await sb.rpc('set_slots', { p_fixture: fixture, p_team: team, p_board: board, p_times: times })); },
     async reportResult(fixture, board, outcome, url) { ok(await sb.rpc('report_result', { p_fixture: fixture, p_board: board, p_outcome: outcome, p_url: url || null })); },
+    async destinySwap(fixture, team, a, b) { ok(await sb.rpc('destiny_swap', { p_fixture: fixture, p_team: team, p_a: a, p_b: b })); },
+    async setTiebreakPlayer(fixture, team, game, person) { ok(await sb.rpc('set_tiebreak_player', { p_fixture: fixture, p_team: team, p_game: game, p_person: person })); },
+    async reportTiebreak(fixture, game, outcome) { ok(await sb.rpc('report_tiebreak', { p_fixture: fixture, p_game: game, p_outcome: outcome })); },
     // Host operations
     async createSeason(row) { return ok(await sb.from('seasons').insert(row).select().single()); },
     async updateSeason(id, patch) { ok(await sb.from('seasons').update(patch).eq('id', id)); },
@@ -151,10 +168,14 @@ export async function supabaseStore(url, key) {
     async deleteSeason(id) { ok(await sb.from('seasons').delete().eq('id', id)); },
     async importRoster(seasonId, rows) { ok(await sb.rpc('import_roster', { p_season: seasonId, p_rows: rows })); },
     async createFixtures(rows, rounds) { ok(await sb.from('rounds').insert(rounds)); ok(await sb.from('fixtures').insert(rows)); },
-    // League fixtures only. Mock rounds (round < 0) stay.
+    // League fixtures only. Mock rounds (round < 0) and playoff stages (round >= 100) stay.
     async deleteFixtures(seasonId) {
-      ok(await sb.from('fixtures').delete().eq('season_id', seasonId).gte('round', 0));
-      ok(await sb.from('rounds').delete().eq('season_id', seasonId).gte('round', 0));
+      ok(await sb.from('fixtures').delete().eq('season_id', seasonId).gte('round', 0).lt('round', PLAYOFF_BASE));
+      ok(await sb.from('rounds').delete().eq('season_id', seasonId).gte('round', 0).lt('round', PLAYOFF_BASE));
+    },
+    // Adds one playoff match (and its stage round, if new). Host only; the database checks the league is finished.
+    async addPlayoffMatch(seasonId, stage, slot, home, away) {
+      ok(await sb.rpc('add_playoff_match', { p_season: seasonId, p_stage: stage, p_slot: slot, p_home: home, p_away: away }));
     },
     // Deletes one round (a mock round) with its fixtures, lineups, slots and results.
     async deleteRound(seasonId, round) {
@@ -179,7 +200,7 @@ export async function supabaseStore(url, key) {
 
 // ------------------------------------------------------------------ Demo (browser only)
 
-const KEY = 'spl-desk-demo-v8';
+const KEY = 'spl-desk-demo-v9';
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2));
 const NAMES = ['Aarav', 'Vihaan', 'Ishaan', 'Kabir', 'Rohan', 'Arjun', 'Meera', 'Ananya', 'Diya', 'Kavya', 'Nikhil', 'Pranav',
   'Sneha', 'Tanvi', 'Rahul', 'Siddharth', 'Neha', 'Pooja', 'Varun', 'Aditi', 'Karan', 'Riya', 'Manav', 'Isha', 'Dev', 'Nisha',
@@ -192,7 +213,7 @@ function rng(seed) { return () => { seed = (seed * 1103515245 + 12345) % 2147483
 
 function demoSeed() {
   const db = { hosts: [{ email: 'host@example.com', permanent: false }, { email: 'league@example.com', permanent: true }], people: [], contacts: [], seasons: [], teams: [], season_players: [], rounds: [], fixtures: [], lineups: [],
-    substitutions: [], slots: [], results: [], bonus: [] };
+    substitutions: [], slots: [], results: [], bonus: [], tiebreaks: [], destiny_swaps: [] };
   NAMES.forEach((n, k) => {
     const id = uid();
     db.people.push({ id, name: n, lichess: n.toLowerCase() + (10 + k) });
@@ -203,7 +224,8 @@ function demoSeed() {
   const day = (start, r, d) => { const x = new Date(start + 'T12:00:00'); x.setDate(x.getDate() + 7 * r + d); return iso(x); };
   const mk = (name, slug, status, teamNames, seed, playedRounds, lineupRounds, start) => {
     const g = rng(seed), season = { id: uid(), name, slug, status, jokers: 1, cd_swaps: 1, subs: 2, late_penalty: 1,
-      board_points: [4, 3.5, 3, 2.5], bonus_places: [4, 4, 2, 2, 1, 1, 0, 0], notes: '', created_at: new Date(2025 + db.seasons.length, 0, 1).toISOString() };
+      board_points: [4, 3.5, 3, 2.5], bonus_places: [4, 4, 2, 2, 1, 1, 0, 0], notes: '', created_at: new Date(2025 + db.seasons.length, 0, 1).toISOString(),
+      playoff_format: 'page', playoff_teams: 4, destiny_swaps: 2, playoff_board_points: [4, 3.5, 3, 2.5, 2, 2] };
     db.seasons.push(season);
     const teams = teamNames.map(n => ({ id: uid(), season_id: season.id, name: n, captain_id: null }));
     db.teams.push(...teams);
@@ -264,6 +286,7 @@ export function demoStore() {
   let db;
   try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
   if (!db || !db.seasons) db = demoSeed();
+  db.tiebreaks ||= []; db.destiny_swaps ||= [];
   let actAs = 'admin';
   try { actAs = localStorage.getItem(KEY + '-as') || 'admin'; } catch { /* private mode */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); localStorage.setItem(KEY + '-as', actAs); } catch { /* ignore */ } };
@@ -307,6 +330,18 @@ export function demoStore() {
   };
   const needAdmin = () => !isAdmin() && fail('Only hosts can do this.');
   const potOf = (sid, pid) => db.season_players.find(x => x.season_id === sid && x.person_id === pid)?.pot;
+  const isPO = f => f.round >= PLAYOFF_BASE;
+  // The whole season as a host sees it, for rule checks.
+  const fullState = sid => {
+    const fixtures = db.fixtures.filter(f => f.season_id === sid), ids = new Set(fixtures.map(f => f.id));
+    return buildState({ season: db.seasons.find(s => s.id === sid), fixtures, rounds: db.rounds.filter(r => r.season_id === sid),
+      teams: db.teams.filter(t => t.season_id === sid), substitutions: [], slots: [],
+      players: db.season_players.filter(x => x.season_id === sid).map(x => ({ ...x, person: db.people.find(p => p.id === x.person_id) })),
+      lineups: db.lineups.filter(l => ids.has(l.fixture_id)), results: db.results.filter(x => ids.has(x.fixture_id)),
+      submitted: db.lineups.filter(l => ids.has(l.fixture_id)).map(l => ({ fixture_id: l.fixture_id, team_id: l.team_id, late: !!l.late, submitted_at: l.submitted_at })),
+      bonus: db.bonus.filter(x => x.season_id === sid), tiebreaks: db.tiebreaks.filter(x => ids.has(x.fixture_id)),
+      destiny: db.destiny_swaps.filter(x => ids.has(x.fixture_id)) });
+  };
 
   return {
     demo: true,
@@ -365,12 +400,14 @@ export function demoStore() {
         season, fixtures, rounds: db.rounds.filter(r => r.season_id === id),
         teams: db.teams.filter(t => t.season_id === id),
         players: db.season_players.filter(x => x.season_id === id).map(x => ({ ...x, person: db.people.find(p => p.id === x.person_id) })),
-        submitted: db.lineups.filter(l => ids.has(l.fixture_id)).map(l => ({ fixture_id: l.fixture_id, team_id: l.team_id, late: !!l.late })),
+        submitted: db.lineups.filter(l => ids.has(l.fixture_id)).map(l => ({ fixture_id: l.fixture_id, team_id: l.team_id, late: !!l.late, submitted_at: l.submitted_at })),
         lineups: db.lineups.filter(l => ids.has(l.fixture_id) && vis(l)),
         substitutions: db.substitutions.filter(x => ids.has(x.fixture_id) && visible(x.fixture_id, x.team_id)),
         results: db.results.filter(x => ids.has(x.fixture_id)),
         slots: actAs === 'guest' ? [] : db.slots.filter(x => ids.has(x.fixture_id)),
         bonus: db.bonus.filter(x => x.season_id === id),
+        tiebreaks: db.tiebreaks.filter(x => ids.has(x.fixture_id)),
+        destiny: db.destiny_swaps.filter(x => ids.has(x.fixture_id) && visible(x.fixture_id, x.team_id)),
       });
     },
     async submitLineup(fid, team, boards) {
@@ -378,15 +415,16 @@ export function demoStore() {
       if (![f.home_team, f.away_team].includes(team)) fail('That team does not play this match.');
       if (!(isAdmin() || isCaptain(team))) fail('Only the team captain or a host can submit this lineup.');
       guard(f);
-      const mock = f.round < 0, filled = boards.filter(Boolean);
-      if (boards.length !== 4 || (!mock && filled.length !== 4)) fail('Pick a player for all 4 boards.');
+      const mock = f.round < 0, filled = boards.filter(Boolean), n = isPO(f) ? 6 : 4;
+      if (boards.length !== n || (!mock && filled.length !== n)) fail(`Pick a player for all ${n} boards.`);
       if (!filled.length) fail('Pick at least one player.');
       if (new Set(filled).size !== filled.length) fail('The same player is on two boards.');
       if (filled.some(x => !db.season_players.some(sp => sp.person_id === x && sp.team_id === team))) fail('A player on this lineup is not on the team.');
       if (!isAdmin() && isRevealed(f) && db.lineups.some(x => x.fixture_id === fid && x.team_id === team)) fail('The lineup deadline has passed. Use a substitution instead.');
       const l = db.lineups.find(x => x.fixture_id === fid && x.team_id === team), old = l && [...l.boards];
-      if (l) l.boards = [...boards]; else db.lineups.push({ fixture_id: fid, team_id: team, boards: boards.map(x => x || null), late: isRevealed(f) && !mock });
-      const e = !isAdmin() && !mock && seqErr(f.season_id, team);
+      if (l) Object.assign(l, { boards: [...boards], submitted_at: new Date().toISOString() });
+      else db.lineups.push({ fixture_id: fid, team_id: team, boards: boards.map(x => x || null), late: isRevealed(f) && !mock && !isPO(f), submitted_at: new Date().toISOString() });
+      const e = !isAdmin() && !mock && !isPO(f) && seqErr(f.season_id, team);
       if (e) { if (l) l.boards = old; else db.lineups.pop(); fail(e); }
       save();
     },
@@ -396,6 +434,7 @@ export function demoStore() {
       guard(f);
       if (!isAdmin() && !isRevealed(f)) fail('Before the deadline, change the lineup itself. Substitutions start at 23:30 on the deadline day.');
       if (!db.lineups.some(x => x.fixture_id === fid && x.team_id === team)) fail('There is no lineup to change.');
+      if (isPO(f)) fail('All 6 players play in a playoff match. Use a Destiny Swap to change boards.');
       const mock = f.round < 0;
       if (!mock && db.substitutions.filter(x => x.team_id === team && fixture(x.fixture_id).round >= 0).length >= s.subs) fail('No substitutions left in the league phase.');
       const l = db.lineups.find(x => x.fixture_id === fid && x.team_id === team);
@@ -444,7 +483,8 @@ export function demoStore() {
     async createSeason(row) {
       needAdmin();
       if (db.seasons.some(s => s.slug === row.slug)) fail('A season with that short name already exists.');
-      const s = { id: uid(), status: 'setup', late_penalty: 1, board_points: [4, 3.5, 3, 2.5], bonus_places: [4, 4, 2, 2, 1, 1, 0, 0], notes: '', created_at: new Date().toISOString(), ...row };
+      const s = { id: uid(), status: 'setup', late_penalty: 1, board_points: [4, 3.5, 3, 2.5], bonus_places: [4, 4, 2, 2, 1, 1, 0, 0], notes: '', created_at: new Date().toISOString(),
+        playoff_format: 'page', playoff_teams: 4, destiny_swaps: 2, playoff_board_points: [4, 3.5, 3, 2.5, 2, 2], ...row };
       db.seasons.push(s); save(); return s;
     },
     async updateSeason(id, patch) { needAdmin(); Object.assign(db.seasons.find(s => s.id === id), patch); save(); },
@@ -452,8 +492,8 @@ export function demoStore() {
       needAdmin();
       const s = db.seasons.find(x => x.id === id);
       if (s.status !== 'setup') fail('Only a season in setup can be started.');
-      if (!db.fixtures.some(f => f.season_id === id && f.round >= 0)) fail('Generate the fixtures first.');
-      if (db.rounds.some(x => x.season_id === id && x.round >= 0 && (!x.day1 || !x.day2))) fail('Set both playing days of every round first.');
+      if (!db.fixtures.some(f => f.season_id === id && f.round >= 0 && !isPO(f))) fail('Generate the fixtures first.');
+      if (db.rounds.some(x => x.season_id === id && x.round >= 0 && x.round < PLAYOFF_BASE && (!x.day1 || !x.day2))) fail('Set both playing days of every round first.');
       db.seasons.forEach(x => { if (x.status === 'active') x.status = 'completed'; });
       s.status = 'active';
       db.rounds.forEach(x => { if (x.season_id === id && x.round < 0) x.closed = true; }); // mock rounds end
@@ -466,7 +506,7 @@ export function demoStore() {
       const fx = new Set(db.fixtures.filter(f => f.season_id === id).map(f => f.id));
       db.seasons = db.seasons.filter(s => s.id !== id);
       ['teams', 'season_players', 'rounds', 'fixtures', 'bonus'].forEach(t => (db[t] = db[t].filter(x => x.season_id !== id)));
-      ['lineups', 'substitutions', 'slots', 'results'].forEach(t => (db[t] = db[t].filter(x => !fx.has(x.fixture_id))));
+      ['lineups', 'substitutions', 'slots', 'results', 'tiebreaks', 'destiny_swaps'].forEach(t => (db[t] = db[t].filter(x => !fx.has(x.fixture_id))));
       save();
     },
     async importRoster(sid, rows) {
@@ -498,7 +538,7 @@ export function demoStore() {
     // League fixtures only, or one round when round is given. Mock rounds stay unless named.
     async deleteFixtures(sid, round = null) {
       needAdmin();
-      const hit = x => x.season_id === sid && (round == null ? x.round >= 0 : x.round === round);
+      const hit = x => x.season_id === sid && (round == null ? x.round >= 0 && x.round < PLAYOFF_BASE : x.round === round);
       const fx = new Set(db.fixtures.filter(hit).map(f => f.id));
       db.fixtures = db.fixtures.filter(f => !fx.has(f.id));
       db.rounds = db.rounds.filter(x => !hit(x));
@@ -506,6 +546,73 @@ export function demoStore() {
       save();
     },
     async deleteRound(sid, round) { return this.deleteFixtures(sid, round); },
+    // Same checks as add_playoff_match() in the database.
+    async addPlayoffMatch(sid, stage, slot, home, away) {
+      needAdmin();
+      const s = db.seasons.find(x => x.id === sid);
+      if (s.status !== 'active') fail('Playoffs are played while the season is in progress.');
+      const fin = leagueFinished(fullState(sid));
+      if (!fin.rounds) fail('Close every league round first.');
+      if (!fin.battles) fail('Enter both team-battle places for every team first.');
+      const round = PLAYOFF_BASE + stage;
+      if (db.fixtures.some(f => f.season_id === sid && f.round === round && f.slot === slot)) fail('That playoff match already exists.');
+      if (!db.rounds.some(x => x.season_id === sid && x.round === round)) db.rounds.push({ season_id: sid, round, day1: null, day2: null, closed: false });
+      db.fixtures.push({ id: uid(), season_id: sid, round, slot, home_team: home, away_team: away, colour: 1 });
+      save();
+    },
+    // Same checks as destiny_swap() in the database.
+    async destinySwap(fid, team, a, b) {
+      const f = fixture(fid), s = seasonOf(f);
+      if (!isPO(f)) fail('A Destiny Swap is for playoff matches only.');
+      if (!(isAdmin() || isCaptain(team))) fail('Only the team captain or a host can use a Destiny Swap.');
+      guard(f);
+      if (a === b || a < 0 || b < 0 || a > 5 || b > 5) fail('Pick two different boards.');
+      if (db.destiny_swaps.filter(x => x.team_id === team && fixture(x.fixture_id).season_id === s.id).length >= s.destiny_swaps) fail('No Destiny Swaps left this season.');
+      const LG = fullState(s.id), x = LG.fx[fid];
+      if (!isAdmin()) { const w = destinyWindow(LG.po, x.r, x.i); if (!w.open) fail(w.why); }
+      const l = db.lineups.find(y => y.fixture_id === fid && y.team_id === team) || fail('There is no lineup to change.');
+      [l.boards[a], l.boards[b]] = [l.boards[b], l.boards[a]];
+      db.destiny_swaps.push({ id: Date.now(), fixture_id: fid, team_id: team, board_a: a, board_b: b });
+      const side = team === f.home_team ? 'h' : 'a';
+      db.slots = db.slots.filter(y => !(y.fixture_id === fid && (y.board === a || y.board === b) && y.side === side));
+      save();
+    },
+    // Same checks as set_tiebreak_player() in the database.
+    async setTiebreakPlayer(fid, team, game, person) {
+      const f = fixture(fid), s = seasonOf(f);
+      if (!(isAdmin() || isCaptain(team))) fail('Only the team captain or a host can pick the tiebreak player.');
+      guard(f);
+      const LG = fullState(s.id), x = LG.fx[fid], P = LG.po, t = LG.tIdx[team];
+      if (!isPO(f) || !playoffTied(P, x.r, x.i)) fail('A tiebreak game is played only when a playoff match ends level.');
+      const prev = (P.tiebreaks[x.r + '|' + x.i] || []).slice(0, game);
+      if (prev.length < game || [...prev].some(y => y?.res !== 'D')) fail(`Tiebreak game ${game + 1} is played only after tiebreak game ${game} is drawn.`);
+      if (!tiebreakCandidates(LG, x.r, x.i, t, game).some(p => p.id === person)) fail('That player is not one of the players with the fewest league games left.');
+      let g = db.tiebreaks.find(y => y.fixture_id === fid && y.game === game);
+      if (!g) { g = { fixture_id: fid, game, home_person: null, away_person: null, outcome: null }; db.tiebreaks.push(g); }
+      if (g.outcome) fail('This tiebreak game has a result already.');
+      g[team === f.home_team ? 'home_person' : 'away_person'] = person;
+      save();
+    },
+    // Same checks as report_tiebreak() in the database. A side with one candidate needs no pick.
+    async reportTiebreak(fid, game, outcome) {
+      const f = fixture(fid), s = seasonOf(f);
+      guard(f);
+      const LG = fullState(s.id), x = LG.fx[fid], P = LG.po;
+      if (!isPO(f) || !playoffTied(P, x.r, x.i)) fail('A tiebreak game is played only when a playoff match ends level.');
+      const prev = (P.tiebreaks[x.r + '|' + x.i] || []).slice(0, game);
+      if (prev.length < game || [...prev].some(y => y?.res !== 'D')) fail(`Tiebreak game ${game + 1} is played only after tiebreak game ${game} is drawn.`);
+      let g = db.tiebreaks.find(y => y.fixture_id === fid && y.game === game);
+      if (!g) { g = { fixture_id: fid, game, home_person: null, away_person: null, outcome: null }; db.tiebreaks.push(g); }
+      [['home_person', f.home_team], ['away_person', f.away_team]].forEach(([k, tm]) => {
+        if (!g[k]) { const c = tiebreakCandidates(LG, x.r, x.i, LG.tIdx[tm], game); if (c.length === 1) g[k] = c[0].id; }
+      });
+      if (!g.home_person || !g.away_person) { save(); fail('A captain must pick the tiebreak player first: two or more players share the fewest league games.'); }
+      if (!(isAdmin() || isCaptain(f.home_team) || isCaptain(f.away_team) || [g.home_person, g.away_person].includes(meId())))
+        fail('Only the two players, their captains or a host can record this result.');
+      if (outcome && !['H', 'D', 'A'].includes(outcome)) fail('Unknown result.');
+      g.outcome = outcome || null;
+      save();
+    },
     async updateFixture(id, patch) { needAdmin(); const f = fixture(id); Object.assign(f, patch); save(); },
     async setLate(fid, team, late) { needAdmin(); db.lineups.find(x => x.fixture_id === fid && x.team_id === team).late = late; save(); },
     async setCaptain(teamId, personId) {

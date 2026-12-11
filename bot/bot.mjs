@@ -30,8 +30,8 @@ export function activeRound(rounds, status = 'active') {
   return [...rounds].sort((a, b) => a.round - b.round).find(r => !r.closed && (status === 'active' || r.round < 0)) || null;
 }
 
-// Mock round m is stored as round m - 101 (Mock round 1 = -100).
-export const roundName = n => (n < 0 ? `Mock round ${n + 101}` : `Round ${n + 1}`);
+// Mock round m is stored as round m - 101 (Mock round 1 = -100). Playoff stage k (1-based) is round 99 + k.
+export const roundName = n => (n < 0 ? `Mock round ${n + 101}` : n >= 100 ? `Playoff stage ${n - 99}` : `Round ${n + 1}`);
 
 export function buildPairings({ fixtures, teams, lineups, people, contacts }) {
   const T = new Map(teams.map(t => [t.id, t]));
@@ -46,7 +46,7 @@ export function buildPairings({ fixtures, teams, lineups, people, contacts }) {
   for (const f of fixtures) {
     const hb = L.get(f.id + '|' + f.home_team), ab = L.get(f.id + '|' + f.away_team);
     if (!hb || !ab) continue;
-    for (let b = 0; b < 4; b++) {
+    for (let b = 0; b < Math.min(hb.length, ab.length); b++) {
       const home = who(hb[b]), away = who(ab[b]);
       if (!home || !away) continue;
       out.push({

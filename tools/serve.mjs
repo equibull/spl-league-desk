@@ -12,6 +12,11 @@ createServer(async (req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^([/\\])+/, '');
   if (path.startsWith('..')) { res.writeHead(403).end(); return; }
   const file = path && path !== '.' ? path : 'index.html';
+  // DEMO=1: serve an empty js/config.js, so the app runs on demo data in the browser.
+  if (process.env.DEMO && file.replace(/\\/g, '/') === 'js/config.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }).end("export const SUPABASE_URL = '';\nexport const SUPABASE_ANON_KEY = '';\n");
+    return;
+  }
   try {
     const body = await readFile(join(root, file));
     res.writeHead(200, { 'content-type': types[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' }).end(body);
