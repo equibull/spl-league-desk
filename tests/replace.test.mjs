@@ -26,11 +26,11 @@ await db.exec(fs.readFileSync(new URL('../supabase/schema.sql', import.meta.url)
 const PH = 'perm@x.com', SH = 'season2host@x.com';
 await db.exec(`insert into hosts (email, permanent) values ('${PH}', true)`);
 
-// Two seasons, 4 teams of 6 each. Captain = player 1. Pots A B A C D C.
+// Two seasons (board minimum 0: 4 teams give only 3 league matches), 4 teams of 6 each. Captain = player 1. Pots A B A C D C.
 const roster = tag => { const rows = []; for (let t = 1; t <= 4; t++) for (let k = 1; k <= 6; k++)
   rows.push({ team: 'Team ' + t, name: `${tag}${t}_${k}`, lichess: `${tag}${t}_${k}`, pot: ['A', 'B', 'A', 'C', 'D', 'C'][k - 1], email: `${tag}${t}_${k}@x.com`, captain: k === 1 }); return rows; };
 await as(PH);
-await db.exec("insert into seasons (name, slug) values ('S1','s1'), ('S2','s2')");
+await db.exec("insert into seasons (name, slug, board_min) values ('S1','s1',0), ('S2','s2',0)");
 const [s1, s2] = [(await q("select id from seasons where slug='s1'"))[0].id, (await q("select id from seasons where slug='s2'"))[0].id];
 await expectOk('permanent host imports S1', 'select import_roster($1,$2::jsonb)', [s1, JSON.stringify(roster('a'))]);
 

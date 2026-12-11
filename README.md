@@ -157,13 +157,13 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
 ## Start a season
 
 1. Sign in with a host email. The sign-in link arrives by email.
-2. **Seasons** tab → **Start a new season**: name, Joker / 3 C/D / substitution limits. The app fills in the short name from the name.
+2. **Seasons** tab → **Start a new season**: name, Joker / 3 C/D / substitution limits, number of teams (even, 4–30), players per team (even, 6–12: half from pots A/B, half from C/D), league legs (1 = single, 2 = double round robin with home and away swapped in leg 2) and the board minimum. The form shows the highest possible minimum: each team plays M = legs × (teams − 1) league matches, and the minimum cannot be above floor(M / players per team). The number of teams, players per team and legs change on **Setup** while the season is upcoming, and are fixed once it starts. League matches always have 4 boards; playoff matches have one board per player. The app fills in the short name from the name.
 3. **Setup** tab → paste the roster, one player per line:
    `team, player, lichess username, pot (A–D), email, c, @telegram` — `c` marks the captain. Rows copied from a spreadsheet with these 7 columns also work.
-4. **Import roster**. Each team needs 6 players: 3 A/B and 3 C/D. The number of teams must be even.
-5. **Generate fixtures**. Set the two playing days of each round, and each match's colour code from the colour table.
+4. **Import roster**. The number of teams must equal the season's number of teams. Each team needs exactly the season's players per team (6 by default: 3 A/B and 3 C/D; for 8: 4 A/B and 4 C/D).
+5. **Generate fixtures** (legs × (teams − 1) rounds; leg 2 repeats leg 1 with home and away swapped). Set the two playing days of each round, and each match's colour code from the colour table.
 6. Optional: **Add mock round 1** and **Add mock round 2**, set their playing days, and announce them. Captains and players can now sign in and play them.
-7. **Start season**. It closes the mock rounds. This completes the season in progress. Captains and players can now sign in with the email in the roster.
+7. **Start season**. It refuses when the roster does not fit the season, or when the board minimum is above the highest possible one. It closes the mock rounds. This completes the season in progress. Captains and players can now sign in with the email in the roster.
 8. After each round: **Fixtures → Close Round N**.
 9. After the last round and the bonus places: **Complete season**.
 
@@ -177,6 +177,7 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
 | `js/data.js` | Supabase store and the browser-only demo store |
 | `js/sanitize.js` | Cleans rules pasted from Word or Google Docs to safe HTML |
 | `js/config.js` | Supabase URL and anon key |
+| `supabase/migrations/` | Incremental SQL changes. 008 adds the number of teams, players per team and league legs |
 | `supabase/schema.sql` | Tables, one-season rule, season and round locks, row level security, write functions |
 | `bot/bot.mjs`, `bot/parse.mjs` | Telegram bot: reminders and result reading |
 | `tests/` | Rules, bot and database tests |
@@ -185,6 +186,6 @@ Then open **Actions**, select each workflow, and click **Run workflow** once to 
 
 ## Not built yet
 
-- Playoffs: 6 boards, bracket, Destiny Swap, tiebreak player choice.
+- Playoffs: one board per player (6 to 12), bracket, Destiny Swap, tiebreak player choice. Default board points: 4, 3.5, 3, 2.5, 2, 2, then 1.5, 1.5, 1, 1, 0.5, 0.5 for larger teams.
 - Disruption claims with screenshot upload and host decisions.
 - Lineup deadline (the day before the match) is shown, not enforced.

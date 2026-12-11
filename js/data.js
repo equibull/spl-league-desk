@@ -1,7 +1,7 @@
 // Data layer. Two stores with the same API:
 //   SupabaseStore: the shared league database (production).
 //   DemoStore:     sample data in this browser only, used when js/config.js has no Supabase keys.
-import { roundRobin, grp, revealed, walk, resultsOpen, MOCK_BASE, PLAYOFF_BASE, mockPairs, tiebreakCandidates, leagueFinished, playoffTied, destinyWindow } from './rules.js';
+import { roundRobin, grp, boardMinLimit, defaultPlayoffPoints, revealed, walk, resultsOpen, MOCK_BASE, PLAYOFF_BASE, mockPairs, tiebreakCandidates, leagueFinished, playoffTied, destinyWindow } from './rules.js';
 
 // Turns database rows of one season into the state shape that rules.js reads.
 export function buildState(rows) {
@@ -11,7 +11,8 @@ export function buildState(rows) {
     cfg: { jokers: s.jokers, cdSwaps: s.cd_swaps, subs: s.subs }, latePenalty: Number(s.late_penalty ?? 1), boardMin: Number(s.board_min ?? 1),
     bp: s.board_points.map(Number), bonusPlaces: s.bonus_places.map(Number),
     poFormat: s.playoff_format || 'none', poTeams: Number(s.playoff_teams ?? 0), destinySwaps: Number(s.destiny_swaps ?? 2),
-    pbp: (s.playoff_board_points || [4, 3.5, 3, 2.5, 2, 2]).map(Number),
+    teamSize: Number(s.team_size ?? 6), legs: Number(s.legs ?? 1), nTeams: s.n_teams == null ? null : Number(s.n_teams),
+    pbp: (s.playoff_board_points || defaultPlayoffPoints(Number(s.team_size ?? 6))).map(Number),
   };
   const teams = [...rows.teams].sort((a, b) => a.name.localeCompare(b.name))
     .map(t => ({ id: t.id, name: t.name, captainId: t.captain_id, players: [] }));
@@ -66,7 +67,7 @@ export function buildState(rows) {
     const x = at(y.fixture_id);
     if (!x) return;
     const k = x.r + '|' + x.i;
-    (x.P.results[k] ||= (x.P === PO ? ['', '', '', '', '', ''] : ['', '', '', '']))[y.board] = y.outcome;
+    (x.P.results[k] ||= (x.P === PO ? season.pbp.map(() => '') : ['', '', '', '']))[y.board] = y.outcome;
     if (y.game_url) (x.P.urls[k] ||= [])[y.board] = y.game_url;
     if (y.source === 'telegram') (x.P.sources[k] ||= [])[y.board] = 'telegram';
   });
@@ -235,7 +236,7 @@ function demoSeed() {
   const mk = (name, slug, status, teamNames, seed, playedRounds, lineupRounds, start) => {
     const g = rng(seed), season = { id: uid(), name, slug, status, jokers: 1, cd_swaps: 1, subs: 2, late_penalty: 1,
       board_points: [4, 3.5, 3, 2.5], bonus_places: [4, 4, 2, 2, 1, 1, 0, 0], notes: '', created_at: new Date(2025 + db.seasons.length, 0, 1).toISOString(),
-      playoff_format: 'page', playoff_teams: 4, destiny_swaps: 2, playoff_board_points: [4, 3.5, 3, 2.5, 2, 2] };
+      playoff_format: 'page', playoff_teams: 4, destiny_swaps: 2, playoff_board_points: [4, 3.5, 3, 2.5, 2, 2], n_teams: null, team_size: 6, legs: 1 };
     db.seasons.push(season);
     const teams = teamNames.map(n => ({ id: uid(), season_id: season.id, name: n, captain_id: null }));
     db.teams.push(...teams);
@@ -344,6 +345,24 @@ export function demoStore() {
     && (x.left_round == null || round < x.left_round) && (x.joined_round == null || round >= x.joined_round));
   const potOf = (sid, pid) => db.season_players.find(x => x.season_id === sid && x.person_id === pid)?.pot;
   const isPO = f => f.round >= PLAYOFF_BASE;
+  // Season shape rules (migration 008): teams 4-30 and even (or unset), team size 6-12 and even, legs 1 or 2,
+  // one playoff board point per player.
+  const shapeCheck = s => {
+    const { n_teams: n, team_size: size = 6, legs = 1 } = s;
+    if (n != null && !(Number.isInteger(n) && n >= 4 && n <= 30 && n % 2 === 0)) fail('The number of teams must be even, from 4 to 30.');
+    if (!(Number.isInteger(size) && size >= 6 && size <= 12 && size % 2 === 0)) fail('Players per team must be even, from 6 to 12.');
+    if (legs !== 1 && legs !== 2) fail('League legs must be 1 (single round robin) or 2 (double round robin).');
+    if (s.playoff_board_points.length !== size) fail(`The playoffs need ${size} board points, one for each player.`);
+  };
+  // Roster check shared by importRoster and startSeason, as roster_error() in the database. teams = [[{pot}]] per team.
+  const rosterShapeError = (s, teams) => {
+    const size = s.team_size ?? 6;
+    if (teams.length < 4 || teams.length % 2) return 'You need an even number of teams (4 or more).';
+    if (s.n_teams != null && teams.length !== s.n_teams) return `This season has ${s.n_teams} teams, but the roster has ${teams.length}.`;
+    if (teams.some(ps => ps.length !== size || ps.filter(p => 'AB'.includes(p.pot)).length !== size / 2))
+      return `Each team needs exactly ${size} players: ${size / 2} A/B and ${size / 2} C/D.`;
+    return null;
+  };
   // The whole season as a host sees it, for rule checks.
   const fullState = sid => {
     const fixtures = db.fixtures.filter(f => f.season_id === sid), ids = new Set(fixtures.map(f => f.id));
@@ -484,7 +503,7 @@ export function demoStore() {
       if (![f.home_team, f.away_team].includes(team)) fail('That team does not play this match.');
       if (!(isAdmin() || isCaptain(team))) fail('Only the team captain or a host can submit this lineup.');
       guard(f);
-      const mock = f.round < 0, filled = boards.filter(Boolean), n = isPO(f) ? 6 : 4;
+      const mock = f.round < 0, filled = boards.filter(Boolean), n = isPO(f) ? (seasonOf(f).team_size ?? 6) : 4;
       if (boards.length !== n || (!mock && filled.length !== n)) fail(`Pick a player for all ${n} boards.`);
       if (!filled.length) fail('Pick at least one player.');
       if (new Set(filled).size !== filled.length) fail('The same player is on two boards.');
@@ -505,7 +524,7 @@ export function demoStore() {
       guard(f);
       if (!isAdmin() && !isRevealed(f)) fail('Before the deadline, change the lineup itself. Substitutions start at 23:30 on the deadline day.');
       if (!db.lineups.some(x => x.fixture_id === fid && x.team_id === team)) fail('There is no lineup to change.');
-      if (isPO(f)) fail('All 6 players play in a playoff match. Use a Destiny Swap to change boards.');
+      if (isPO(f)) fail(`All ${s.team_size ?? 6} players play in a playoff match. Use a Destiny Swap to change boards.`);
       const mock = f.round < 0;
       if (!mock && db.substitutions.filter(x => x.team_id === team && fixture(x.fixture_id).round >= 0).length >= s.subs) fail('No substitutions left in the league phase.');
       const l = db.lineups.find(x => x.fixture_id === fid && x.team_id === team);
@@ -539,6 +558,7 @@ export function demoStore() {
     },
     async reportResult(fid, board, outcome, url) {
       const f = fixture(fid);
+      if (board < 0 || board > (isPO(f) ? (seasonOf(f).team_size ?? 6) - 1 : 3)) fail('Pick a board.');
       guard(f);
       if (nLineups(fid) !== 2) fail('Both lineups must be in first.');
       if (db.lineups.some(l => l.fixture_id === fid && !l.boards[board])) fail('There is no game on this board.');
@@ -552,20 +572,41 @@ export function demoStore() {
       if (outcome) db.results.push({ fixture_id: fid, board, outcome, game_url: url || old?.game_url || null, source: 'app' });
       save();
     },
+    // Same checks as the seasons table constraints and triggers in the database (migration 008).
     async createSeason(row) {
       needAdmin();
       if (db.seasons.some(s => s.slug === row.slug)) fail('A season with that short name already exists.');
       const s = { id: uid(), status: 'setup', late_penalty: 1, board_min: 1, board_points: [4, 3.5, 3, 2.5], bonus_places: [4, 4, 2, 2, 1, 1, 0, 0], notes: '', created_at: new Date().toISOString(),
-        playoff_format: 'page', playoff_teams: 4, destiny_swaps: 2, playoff_board_points: [4, 3.5, 3, 2.5, 2, 2], ...row };
+        playoff_format: 'page', playoff_teams: 4, destiny_swaps: 2, n_teams: null, team_size: 6, legs: 1, ...row };
+      if (!row.playoff_board_points) s.playoff_board_points = defaultPlayoffPoints(s.team_size);
+      shapeCheck(s);
       db.seasons.push(s); save(); return s;
     },
-    async updateSeason(id, patch) { needAdmin(); const s0 = db.seasons.find(s => s.id === id); if ('board_min' in patch && patch.board_min !== (s0.board_min ?? 1) && s0.status !== 'setup') fail('The minimum games per board is fixed once the season starts.'); Object.assign(db.seasons.find(s => s.id === id), patch); save(); },
+    async updateSeason(id, patch) {
+      needAdmin();
+      const s0 = db.seasons.find(s => s.id === id);
+      if ('board_min' in patch && patch.board_min !== (s0.board_min ?? 1) && s0.status !== 'setup') fail('The minimum games per board is fixed once the season starts.');
+      const shape = ['n_teams', 'team_size', 'legs'].some(k => k in patch && (patch[k] ?? null) !== (s0[k] ?? (k === 'team_size' ? 6 : k === 'legs' ? 1 : null)));
+      if (shape && s0.status !== 'setup') fail('The number of teams, the players per team and the league legs are fixed once the season starts.');
+      const next = { ...s0, ...patch };
+      // As the database trigger: a new team size without new playoff board points gets the default points.
+      if ('team_size' in patch && patch.team_size !== (s0.team_size ?? 6) && !('playoff_board_points' in patch)) next.playoff_board_points = defaultPlayoffPoints(next.team_size);
+      shapeCheck(next);
+      Object.assign(s0, next); save();
+    },
     async startSeason(id) {
       needAdmin();
       const s = db.seasons.find(x => x.id === id);
       if (s.status !== 'setup') fail('Only a season in setup can be started.');
       if (!db.fixtures.some(f => f.season_id === id && f.round >= 0 && !isPO(f))) fail('Generate the fixtures first.');
       if (db.rounds.some(x => x.season_id === id && x.round >= 0 && x.round < PLAYOFF_BASE && (!x.day1 || !x.day2))) fail('Set both playing days of every round first.');
+      // Same checks as start_season() in the database: the roster fits the season, and the board minimum is possible.
+      const teams = db.teams.filter(t => t.season_id === id);
+      const re = rosterShapeError(s, teams.map(t => db.season_players.filter(x => x.team_id === t.id)));
+      if (re) fail(re);
+      const size = s.team_size ?? 6, legs = s.legs ?? 1, top = boardMinLimit(teams.length, size, legs);
+      if ((s.board_min ?? 1) * size > legs * (teams.length - 1))
+        fail(`A minimum of ${s.board_min} games per board is not possible: each team plays ${legs * (teams.length - 1)} league matches with ${size} players. The highest possible minimum is ${top}.`);
       db.seasons.forEach(x => { if (x.status === 'active') x.status = 'completed'; });
       s.status = 'active';
       db.rounds.forEach(x => { if (x.season_id === id && x.round < 0) x.closed = true; }); // mock rounds end
@@ -583,7 +624,13 @@ export function demoStore() {
     },
     async importRoster(sid, rows) {
       needAdmin();
-      if (db.seasons.find(s => s.id === sid).status !== 'setup') fail('The roster can only be replaced while the season is in setup.');
+      const season = db.seasons.find(s => s.id === sid);
+      if (season.status !== 'setup') fail('The roster can only be replaced while the season is in setup.');
+      // Same checks as import_roster() in the database: team count, team size and the A/B split of this season.
+      const byTeam = new Map();
+      rows.forEach(r => { if (!byTeam.has(r.team)) byTeam.set(r.team, []); byTeam.get(r.team).push({ pot: r.pot.toUpperCase() }); });
+      const re = rosterShapeError(season, [...byTeam.values()]);
+      if (re) fail(re);
       db.fixtures = db.fixtures.filter(f => f.season_id !== sid);
       db.rounds = db.rounds.filter(f => f.season_id !== sid);
       const old = new Set(db.teams.filter(t => t.season_id === sid).map(t => t.id));
@@ -639,7 +686,8 @@ export function demoStore() {
       if (!isPO(f)) fail('A Destiny Swap is for playoff matches only.');
       if (!(isAdmin() || isCaptain(team))) fail('Only the team captain or a host can use a Destiny Swap.');
       guard(f);
-      if (a === b || a < 0 || b < 0 || a > 5 || b > 5) fail('Pick two different boards.');
+      const nb = s.team_size ?? 6;
+      if (a === b || a < 0 || b < 0 || a >= nb || b >= nb) fail('Pick two different boards.');
       if (db.destiny_swaps.filter(x => x.team_id === team && fixture(x.fixture_id).season_id === s.id).length >= s.destiny_swaps) fail('No Destiny Swaps left this season.');
       const LG = fullState(s.id), x = LG.fx[fid];
       if (!isAdmin()) { const w = destinyWindow(LG.po, x.r, x.i); if (!w.open) fail(w.why); }

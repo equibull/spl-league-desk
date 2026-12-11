@@ -57,7 +57,7 @@ const CAPTAINS = `
 </ul>
 <h3>Playoffs</h3>
 <ul>
-<li>All 6 players play.</li>
+<li>All players of your team play, one on each board. The number of players per team (6 to 12) is a season setting, so a playoff match has that many boards.</li>
 <li>A Destiny Swap swaps the boards of two of your players. Do it within 2 hours after the lineups show.</li>
 <li>A tiebreak uses the player with the fewest league games. If several players share that number, you pick one.</li>
 </ul>
@@ -82,7 +82,7 @@ const HOSTS = `
 </ul>
 <h3>Start a new season</h3>
 <ol>
-<li>Open <b>Seasons</b>. Tap <b>Create season</b>.</li>
+<li>Open <b>Seasons</b>. Set the number of teams, the players per team (6 to 12) and the league legs (1 = single round robin, 2 = double round robin). Tap <b>Create season</b>. These three settings and the board minimum are fixed once the season starts. The form shows the highest possible board minimum.</li>
 <li>Open <b>Setup</b>. Complete <b>Season rules</b>.</li>
 <li>Open <b>Roster</b>. Paste the spreadsheet rows. Tap <b>Import roster</b>.</li>
 <li>Open <b>Captains</b>. Pick one captain for each team.</li>
