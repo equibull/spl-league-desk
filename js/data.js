@@ -20,7 +20,8 @@ export function buildState(rows) {
   rows.players.forEach(sp => {
     const t = tIdx[sp.team_id];
     if (t == null) return;
-    const p = { id: sp.person.id, name: sp.person.name, li: sp.person.lichess, pot: sp.pot };
+    const p = { id: sp.person.id, name: sp.person.name, li: sp.person.lichess, pot: sp.pot,
+      left: sp.left_round ?? null, reason: sp.left_reason || null, joined: sp.joined_round ?? null };
     teams[t].players.push(p);
     pm[p.id] = { ...p, t };
   });
@@ -86,7 +87,10 @@ export function buildState(rows) {
     if (x) (PO.tiebreaks[x.r + '|' + x.i] ||= [])[y.game] = { hp: y.home_person || '', ap: y.away_person || '', res: y.outcome || '' };
   });
   (rows.destiny || []).forEach(y => { const x = at(y.fixture_id); if (x) PO.destiny.push({ t: tIdx[y.team_id], r: x.r, i: x.i, a: y.board_a, b: y.board_b }); });
-  const shared = { season, teams, pm, tIdx, fx };
+  // Players who left the team, and their replacements (in = null until the host adds one).
+  const replacements = (rows.replacements || []).filter(x => tIdx[x.team_id] != null)
+    .map(x => ({ t: tIdx[x.team_id], out: x.out_person, in: x.in_person || null, reason: x.reason, from: x.from_round }));
+  const shared = { season, teams, pm, tIdx, fx, replacements };
   return { ...shared, ...L, bonus, isMock: false, isPlayoff: false, mock: { ...shared, ...M, bonus: {}, isMock: true },
     po: { ...shared, ...PO, season: { ...season, bp: season.pbp }, bonus: {}, isMock: false, isPlayoff: true } };
 }
@@ -105,7 +109,7 @@ export async function supabaseStore(url, key) {
       const { data: { session } } = await sb.auth.getSession();
       if (!session) return null;
       const w = ok(await sb.rpc('whoami'));
-      return { email: w.email, personId: w.person_id, name: w.name, isAdmin: w.is_admin, captainOf: w.captain_of || [],
+      return { email: w.email, personId: w.person_id, name: w.name, isAdmin: w.is_admin, allSeasons: w.is_admin, hostSeasons: w.host_seasons || [], captainOf: w.captain_of || [],
         pending: session.user.user_metadata?.lichess ? session.user.user_metadata : null };
     },
     // Messages for IDs already registered with another email. Empty array = free.
@@ -121,9 +125,14 @@ export async function supabaseStore(url, key) {
     },
     async registerMe(r) { ok(await sb.rpc('register_me', { p_name: r.name, p_lichess: r.lichess, p_chesscom: r.chesscom, p_telegram: r.telegram || null })); },
     // [{email, permanent}]. Permanent hosts cannot be removed in the app.
-    async listHosts() { return ok(await sb.from('hosts').select('email,permanent').order('email')); },
-    async addHost(email) { ok(await sb.from('hosts').insert({ email: email.trim().toLowerCase() })); },
-    async removeHost(email) { ok(await sb.from('hosts').delete().eq('email', email)); },
+    async listHosts() { return ok(await sb.from('hosts').select('email,permanent,season_id').order('email')); },
+    async addHost(email, seasonId) { ok(await sb.from('hosts').insert({ email: email.trim().toLowerCase(), season_id: seasonId })); },
+    async removeHost(email, seasonId) { ok(await sb.from('hosts').delete().eq('email', email).eq('season_id', seasonId)); },
+    // A player leaves the team from round `from` (as stored); with lichess given, the replacement joins with the same pot.
+    async replacePlayer(seasonId, out, reason, from, r) {
+      return ok(await sb.rpc('replace_player', { p_season: seasonId, p_out: out, p_reason: reason, p_from: from,
+        p_name: r?.name || null, p_lichess: r?.lichess || null, p_email: r?.email || null }));
+    },
     async signIn(email) {
       ok(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } }));
     },
@@ -134,12 +143,13 @@ export async function supabaseStore(url, key) {
     },
     async loadSeason(id) {
       const season = ok(await sb.from('seasons').select('*').eq('id', id).single());
-      const [teams, players, fixtures, bonus, rounds] = await Promise.all([
+      const [teams, players, fixtures, bonus, rounds, replacements] = await Promise.all([
         sb.from('teams').select('*').eq('season_id', id).then(ok),
-        sb.from('season_players').select('team_id,pot,person:people(id,name,lichess)').eq('season_id', id).then(ok),
+        sb.from('season_players').select('team_id,pot,left_round,left_reason,joined_round,person:people(id,name,lichess)').eq('season_id', id).then(ok),
         sb.from('fixtures').select('*').eq('season_id', id).then(ok),
         sb.from('bonus').select('*').eq('season_id', id).then(ok),
         sb.from('rounds').select('*').eq('season_id', id).then(ok),
+        sb.from('replacements').select('*').eq('season_id', id).order('id').then(ok),
       ]);
       const ids = fixtures.map(f => f.id);
       const [submitted, lineups, substitutions, results, slots, tiebreaks, destiny] = await Promise.all([
@@ -151,7 +161,7 @@ export async function supabaseStore(url, key) {
         inFx(sb.from('tiebreaks').select('*'), ids).then(ok),
         inFx(sb.from('destiny_swaps').select('*'), ids).order('id').then(ok),
       ]);
-      return buildState({ season, teams, players, fixtures, rounds, submitted, lineups, substitutions, results, slots, bonus, tiebreaks, destiny });
+      return buildState({ season, teams, players, fixtures, rounds, submitted, lineups, substitutions, results, slots, bonus, tiebreaks, destiny, replacements });
     },
     async submitLineup(fixture, team, boards) { ok(await sb.rpc('submit_lineup', { p_fixture: fixture, p_team: team, p_boards: boards })); },
     async substitute(fixture, team, board, inId) { ok(await sb.rpc('make_substitution', { p_fixture: fixture, p_team: team, p_board: board, p_in: inId })); },
@@ -212,7 +222,7 @@ const TEAMS_2 = ['Knight Riders', 'Bishop Pair', 'Open File', 'Queen Side', 'Bac
 function rng(seed) { return () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }; }
 
 function demoSeed() {
-  const db = { hosts: [{ email: 'host@example.com', permanent: false }, { email: 'league@example.com', permanent: true }], people: [], contacts: [], seasons: [], teams: [], season_players: [], rounds: [], fixtures: [], lineups: [],
+  const db = { hosts: [{ email: 'host@example.com', permanent: true, season_id: null }, { email: 'league@example.com', permanent: true, season_id: null }], people: [], contacts: [], seasons: [], teams: [], season_players: [], rounds: [], fixtures: [], lineups: [],
     substitutions: [], slots: [], results: [], bonus: [], tiebreaks: [], destiny_swaps: [] };
   NAMES.forEach((n, k) => {
     const id = uid();
@@ -286,7 +296,8 @@ export function demoStore() {
   let db;
   try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
   if (!db || !db.seasons) db = demoSeed();
-  db.tiebreaks ||= []; db.destiny_swaps ||= [];
+  db.tiebreaks ||= []; db.destiny_swaps ||= []; db.replacements ||= [];
+  db.hosts.forEach(h => { if (h.season_id === undefined) { h.season_id = null; h.permanent = true; } });
   let actAs = 'admin';
   try { actAs = localStorage.getItem(KEY + '-as') || 'admin'; } catch { /* private mode */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(db)); localStorage.setItem(KEY + '-as', actAs); } catch { /* ignore */ } };
@@ -329,6 +340,8 @@ export function demoStore() {
     if (!(seasonOf(f).status === 'active' || (f.round < 0 && seasonOf(f).status === 'setup'))) fail('The season is not being played.');
   };
   const needAdmin = () => !isAdmin() && fail('Only hosts can do this.');
+  const playsIn = (sid, team, pid, round) => db.season_players.some(x => x.season_id === sid && x.team_id === team && x.person_id === pid
+    && (x.left_round == null || round < x.left_round) && (x.joined_round == null || round >= x.joined_round));
   const potOf = (sid, pid) => db.season_players.find(x => x.season_id === sid && x.person_id === pid)?.pot;
   const isPO = f => f.round >= PLAYOFF_BASE;
   // The whole season as a host sees it, for rule checks.
@@ -352,7 +365,7 @@ export function demoStore() {
       if (actAs === 'guest') return null;
       const p = db.people.find(x => x.id === meId());
       return { email: isAdmin() ? 'host@example.com' : db.contacts.find(c => c.person_id === meId())?.email, personId: meId(),
-        name: isAdmin() ? 'Host' : p?.name, isAdmin: isAdmin(), captainOf: db.teams.filter(t => t.captain_id && t.captain_id === meId()).map(t => t.id) };
+        name: isAdmin() ? 'Host' : p?.name, isAdmin: isAdmin(), allSeasons: isAdmin(), hostSeasons: [], captainOf: db.teams.filter(t => t.captain_id && t.captain_id === meId()).map(t => t.id) };
     },
     async signIn() { fail('Demo mode: pick who you are in the "Demo: act as" menu.'); },
     async signOut() { actAs = 'guest'; save(); },
@@ -384,12 +397,64 @@ export function demoStore() {
     },
     async registerMe() {},
     async listHosts() { return [...db.hosts].sort((a, b) => a.email.localeCompare(b.email)); },
-    async addHost(email) { needAdmin(); const e = email.trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+$/.test(e)) fail('Enter an email address.'); if (!db.hosts.some(h => h.email === e)) db.hosts.push({ email: e, permanent: false }); save(); },
-    async removeHost(email) {
+    async addHost(email, seasonId) {
+      needAdmin(); const e = email.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+$/.test(e)) fail('Enter an email address.');
+      if (!seasonId) fail('Pick the season for this host. Only permanent hosts work in every season.');
+      if (!db.hosts.some(h => h.email === e && h.season_id === seasonId)) db.hosts.push({ email: e, permanent: false, season_id: seasonId }); save();
+    },
+    async removeHost(email, seasonId) {
       needAdmin();
-      if (db.hosts.find(h => h.email === email)?.permanent) fail(`${email} is a permanent host and cannot be removed.`);
-      if (db.hosts.length <= 1) fail('Keep at least one host.');
-      db.hosts = db.hosts.filter(x => x.email !== email); save();
+      const h = db.hosts.find(x => x.email === email && x.season_id === seasonId);
+      if (h?.permanent) fail(`${email} is a permanent host and cannot be removed.`);
+      db.hosts = db.hosts.filter(x => x !== h); save();
+    },
+    // Same rules as replace_player() in the database.
+    async replacePlayer(sid, out, reason, from, r) {
+      needAdmin();
+      const s = db.seasons.find(x => x.id === sid), sp = db.season_players.find(x => x.season_id === sid && x.person_id === out);
+      if (s.status === 'completed') fail('This season is completed.');
+      if (!sp) fail('That player is not in this season.');
+      if (!['disqualified', 'withdrew'].includes(reason)) fail('Pick a reason: disqualified or withdrew.');
+      const rp = db.replacements.find(x => x.season_id === sid && x.out_person === out);
+      if (rp?.in_person) fail('This player already has a replacement.');
+      const v = sp.left_round ?? from;
+      if (v == null || v < -100) fail('Pick the first round the player misses.');
+      if (sp.left_round == null && db.rounds.some(x => x.season_id === sid && x.round >= v && x.closed)) fail('A round from that round on is closed. Pick the first round that is not closed.');
+      const teamLineups = db.lineups.filter(l => l.team_id === sp.team_id && fixture(l.fixture_id).round >= v);
+      if (teamLineups.some(l => db.results.some(x => x.fixture_id === l.fixture_id && l.boards[x.board] === out)))
+        fail('The player has a result in a round from that round on. Clear it first, or pick a later round.');
+      const li = (r?.lichess || '').trim().toLowerCase();
+      let p = null;
+      if (li) {
+        if (!/^[a-z0-9_-]{2,30}$/.test(li)) fail('Enter a valid Lichess ID for the replacement.');
+        if (!(r.name || '').trim()) fail("Enter the replacement's name.");
+        p = db.people.find(x => x.lichess === li);
+        if (!p) { p = { id: uid(), name: r.name.trim(), lichess: li }; db.people.push(p); }
+        if (db.season_players.some(x => x.season_id === sid && x.person_id === p.id)) fail('The replacement already plays in this season.');
+        const em = (r.email || '').trim().toLowerCase();
+        if (em) {
+          if (db.contacts.some(c => c.email === em && c.person_id !== p.id)) fail('That email address belongs to another player.');
+          const c = db.contacts.find(x => x.person_id === p.id);
+          if (!c) db.contacts.push({ person_id: p.id, email: em }); else c.email ||= em;
+        }
+      }
+      Object.assign(sp, { left_round: v, left_reason: reason });
+      db.teams.forEach(t => { if (t.id === sp.team_id && t.captain_id === out) t.captain_id = null; });
+      if (p) {
+        db.season_players.push({ season_id: sid, person_id: p.id, team_id: sp.team_id, pot: sp.pot, joined_round: v });
+        teamLineups.forEach(l => {
+          const b = l.boards.indexOf(out);
+          if (b < 0) return;
+          l.boards[b] = p.id;
+          const f = fixture(l.fixture_id), side = sp.team_id === f.home_team ? 'h' : 'a';
+          db.slots = db.slots.filter(x => !(x.fixture_id === l.fixture_id && x.board === b && x.side === side));
+        });
+      }
+      if (rp) rp.in_person = p?.id || null;
+      else db.replacements.push({ season_id: sid, team_id: sp.team_id, out_person: out, in_person: p?.id || null, reason, from_round: v });
+      save();
+      return p?.id || null;
     },
     async listSeasons() { return [...db.seasons].sort((a, b) => b.created_at.localeCompare(a.created_at)); },
     async loadSeason(id) {
@@ -408,6 +473,7 @@ export function demoStore() {
         bonus: db.bonus.filter(x => x.season_id === id),
         tiebreaks: db.tiebreaks.filter(x => ids.has(x.fixture_id)),
         destiny: db.destiny_swaps.filter(x => ids.has(x.fixture_id) && visible(x.fixture_id, x.team_id)),
+        replacements: db.replacements.filter(x => x.season_id === id),
       });
     },
     async submitLineup(fid, team, boards) {
@@ -420,6 +486,8 @@ export function demoStore() {
       if (!filled.length) fail('Pick at least one player.');
       if (new Set(filled).size !== filled.length) fail('The same player is on two boards.');
       if (filled.some(x => !db.season_players.some(sp => sp.person_id === x && sp.team_id === team))) fail('A player on this lineup is not on the team.');
+      const gone = filled.find(x => !playsIn(f.season_id, team, x, f.round));
+      if (gone) fail(`${db.people.find(p => p.id === gone)?.name} does not play for the team in this round (left the team, or a replacement from a later round).`);
       if (!isAdmin() && isRevealed(f) && db.lineups.some(x => x.fixture_id === fid && x.team_id === team)) fail('The lineup deadline has passed. Use a substitution instead.');
       const l = db.lineups.find(x => x.fixture_id === fid && x.team_id === team), old = l && [...l.boards];
       if (l) Object.assign(l, { boards: [...boards], submitted_at: new Date().toISOString() });
@@ -439,6 +507,7 @@ export function demoStore() {
       if (!mock && db.substitutions.filter(x => x.team_id === team && fixture(x.fixture_id).round >= 0).length >= s.subs) fail('No substitutions left in the league phase.');
       const l = db.lineups.find(x => x.fixture_id === fid && x.team_id === team);
       if (!db.season_players.some(sp => sp.person_id === inId && sp.team_id === team)) fail('The replacement is not on the team.');
+      if (!playsIn(s.id, team, inId, f.round)) fail('That player does not play for the team in this round.');
       if (l.boards.includes(inId)) fail('That player is already in the lineup.');
       const out = l.boards[board], nb = [...l.boards];
       nb[board] = inId;
@@ -505,7 +574,7 @@ export function demoStore() {
       if (db.seasons.find(s => s.id === id).status === 'completed') fail('A completed season cannot be deleted. Its record is kept.');
       const fx = new Set(db.fixtures.filter(f => f.season_id === id).map(f => f.id));
       db.seasons = db.seasons.filter(s => s.id !== id);
-      ['teams', 'season_players', 'rounds', 'fixtures', 'bonus'].forEach(t => (db[t] = db[t].filter(x => x.season_id !== id)));
+      ['teams', 'season_players', 'rounds', 'fixtures', 'bonus', 'replacements', 'hosts'].forEach(t => (db[t] = db[t].filter(x => x.season_id !== id)));
       ['lineups', 'substitutions', 'slots', 'results', 'tiebreaks', 'destiny_swaps'].forEach(t => (db[t] = db[t].filter(x => !fx.has(x.fixture_id))));
       save();
     },
@@ -517,6 +586,7 @@ export function demoStore() {
       const old = new Set(db.teams.filter(t => t.season_id === sid).map(t => t.id));
       db.teams = db.teams.filter(t => !old.has(t.id));
       db.season_players = db.season_players.filter(x => x.season_id !== sid);
+      db.replacements = db.replacements.filter(x => x.season_id !== sid);
       rows.forEach(r => {
         const li = r.lichess.toLowerCase();
         let p = db.people.find(x => x.lichess === li);

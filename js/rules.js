@@ -2,7 +2,8 @@
 // All functions read a season state S built by buildState() in data.js:
 //   S.season  {id,name,slug,status,cfg:{jokers,cdSwaps,subs},latePenalty,bp:[4,3.5,3,2.5],bonusPlaces:[4,4,2,2,1,1,0,0]}
 //   S.submitted, S.late  Sets of "t|r": lineups that are in / that were sent after the deadline
-//   S.teams   [{id,name,captainId,players:[{id,name,li,pot}]}]
+//   S.teams   [{id,name,captainId,players:[{id,name,li,pot,left,reason,joined}]}]
+//             left = first round (as stored) the player misses after leaving the team; joined = first round of a replacement.
 //   S.pm      {personId: {...player, t: teamIndex}}
 //   S.fixtures [round][slot] = {id,h,a,col,date}   (h,a = team index)
 //   S.lineups {"t|r": {b:[pid x4], subs:[{b,out,in}]}}
@@ -15,6 +16,13 @@
 
 export const POTS = 'ABCD';
 export const grp = p => (p && (p.pot === 'A' || p.pot === 'B') ? 'AB' : 'CD');
+
+// A player who left the team (disqualified or withdrew) plays only before p.left; a replacement from p.joined.
+// r is the round index of the part S (league, mock or playoffs). Same rule as plays_in() in the database.
+export const plays = (S, p, r) => { const d = dbRound(S, r); return !!p && (p.left == null || d < p.left) && (p.joined == null || d >= p.joined); };
+export const roster = (S, t, r) => S.teams[t].players.filter(p => plays(S, p, r));
+const notPlaying = (S, t, r, f) => f.map(id => S.pm[id]).filter(p => p && p.t === t && !plays(S, p, r))
+  .map(p => `${p.name} does not play for the team in this round (${p.left != null ? 'left the team' : 'a replacement from a later round'}).`);
 
 // Circle-method round robin. Returns rounds of {h,a} team indexes. n must be even.
 export function roundRobin(n) {
@@ -99,8 +107,8 @@ function validateMock(S, t, b) {
 }
 
 // Playoff lineup: all 6 players of the team, one per board, in the captain's order.
-function validatePlayoff(S, t, b) {
-  const e = [], f = b.filter(Boolean), n = S.teams[t].players.length;
+function validatePlayoff(S, t, b, r) {
+  const e = [], f = b.filter(Boolean), n = roster(S, t, r).length;
   if (f.length < b.length || b.length !== 6) e.push('Pick a player for all 6 boards.');
   if (new Set(f).size !== f.length) e.push('The same player is on two boards.');
   if (f.some(id => S.pm[id]?.t !== t)) e.push('A player on this lineup is not on the team.');
@@ -109,8 +117,10 @@ function validatePlayoff(S, t, b) {
 }
 
 export function validateLineup(S, t, r, b) {
+  const left = notPlaying(S, t, r, b.filter(Boolean));
+  if (left.length) return { ok: false, e: left, n: [] };
   if (S.isMock) return validateMock(S, t, b);
-  if (S.isPlayoff) return validatePlayoff(S, t, b);
+  if (S.isPlayoff) return validatePlayoff(S, t, b, r);
   const e = [], n = [], f = b.filter(Boolean), cfg = S.season.cfg;
   if (f.length < 4) e.push('Pick a player for all 4 boards.');
   if (new Set(f).size !== f.length) e.push('The same player is on two boards.');
@@ -136,11 +146,13 @@ export function checkSubstitution(S, t, r, board, inId) {
   if (S.isMock) { // no limit, no pool rule
     if (board == null || board < 0 || board > 3) return 'Pick a board.';
     if (!inId || S.pm[inId]?.t !== t) return 'Pick a replacement from your team.';
+    if (!plays(S, S.pm[inId], r)) return 'That player does not play for the team in this round.';
     return L.b.includes(inId) ? 'That player is already in the lineup.' : null;
   }
   if (subsUsed(S, t) >= S.season.cfg.subs) return 'No substitutions left in the league phase.';
   if (board == null || board < 0 || board > 3) return 'Pick a board.';
   if (!inId || S.pm[inId]?.t !== t) return 'Pick a replacement from your team.';
+  if (!plays(S, S.pm[inId], r)) return 'That player does not play for the team in this round.';
   if (L.b.includes(inId)) return 'That player is already in the lineup.';
   const nb = [...L.b], out = nb[board];
   nb[board] = inId;
@@ -241,11 +253,12 @@ export function coverage(S, t) {
     L.b.forEach((pid, i) => { if (c[pid]) c[pid][i]++; });
   }
   const R = N - 1 - done, warn = [];
+  const cur = T.players.filter(p => p.left == null);
   for (let i = 0; i < 4; i++) {
-    const miss = T.players.filter(p => !c[p.id][i]).length;
+    const miss = cur.filter(p => !c[p.id][i]).length;
     if (miss > R) warn.push(`Board ${i + 1}: ${miss} players still need it, but only ${R} match${R === 1 ? '' : 'es'} left.`);
   }
-  T.players.forEach(p => {
+  cur.forEach(p => {
     const miss = c[p.id].filter(x => !x).length;
     if (miss > R) warn.push(`${p.name} still needs ${miss} boards, but only ${R} match${R === 1 ? '' : 'es'} left.`);
   });
@@ -478,7 +491,7 @@ export function leagueGames(LG, pid) {
 export function tiebreakCandidates(LG, r, i, t, g) {
   const P = LG.po, f = P.fixtures[r][i], side = f.h === t ? 'hp' : 'ap';
   const used = (P.tiebreaks[r + '|' + i] || []).slice(0, g).map(x => x?.[side]).filter(Boolean);
-  const left = LG.teams[t].players.filter(p => !used.includes(p.id)).map(p => ({ ...p, games: leagueGames(LG, p.id) }));
+  const left = LG.teams[t].players.filter(p => p.left == null && !used.includes(p.id)).map(p => ({ ...p, games: leagueGames(LG, p.id) }));
   if (!left.length) return [];
   const min = Math.min(...left.map(p => p.games));
   return left.filter(p => p.games === min);

@@ -34,7 +34,7 @@ grant execute on function auth.jwt() to anon, authenticated;
 `);
 await db.exec(fs.readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8'));
 const HOST = 'host@test.local';
-await db.exec(`insert into hosts values ('${HOST}')`);
+await db.exec(`insert into hosts (email, permanent) values ('${HOST}', true)`);
 
 // ---------------------------------------------------------------- season and roster
 const mail = li => li.toLowerCase() + '@test.local';

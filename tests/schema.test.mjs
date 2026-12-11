@@ -27,7 +27,7 @@ try { await db.exec(fs.readFileSync(SCHEMA, 'utf8')); ok('schema.sql loads', tru
 catch (e) { ok('schema.sql loads', false, e.message + ' pos=' + e.position); process.exit(1); }
 
 const HOST = 'host@x.com';
-await db.exec(`insert into hosts values ('${HOST}')`);
+await db.exec(`insert into hosts (email, permanent) values ('${HOST}', true)`);
 await as(HOST);
 await db.exec("insert into seasons (name, slug) values ('S1','s1')");
 const s1 = (await q("select id from seasons where slug='s1'"))[0].id;
@@ -439,9 +439,10 @@ await anon();
 await expectErr('anon cannot call register_me', "select register_me('X','xli','xcc')", [], /permission denied/);
 // hosts
 await as(HOST);
-await expectOk('host adds a host', "insert into hosts values ('second@x.com')");
-await expectOk('host removes a host', "delete from hosts where email='second@x.com'");
-await expectErr('last host cannot be removed', 'delete from hosts where email=$1', [HOST], /Keep at least one host/);
+await expectErr('host cannot add an all-season host', "insert into hosts values ('second@x.com')", [], /Pick the season/);
+await expectOk('host adds a season host', "insert into hosts (email, season_id) values ('second@x.com', $1)", [s1]);
+await expectOk('host removes a season host', "delete from hosts where email='second@x.com'");
+await expectErr('a permanent host cannot be removed', 'delete from hosts where email=$1', [HOST], /permanent host/);
 await as(NEW);
 { let n = 0; try { n = (await q("insert into hosts values ('me@x.com') returning email")).length; } catch { n = 0; } ok('non-host cannot add a host', n === 0); }
 
