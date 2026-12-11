@@ -442,7 +442,7 @@ await as(HOST);
 await expectErr('host cannot add an all-season host', "insert into hosts values ('second@x.com')", [], /Pick the season/);
 await expectOk('host adds a season host', "insert into hosts (email, season_id) values ('second@x.com', $1)", [s1]);
 await expectOk('host removes a season host', "delete from hosts where email='second@x.com'");
-await expectErr('a permanent host cannot be removed', 'delete from hosts where email=$1', [HOST], /permanent host/);
+await expectErr('a permanent host cannot be removed', 'delete from hosts where email=$1', [HOST], /organizer/);
 await as(NEW);
 { let n = 0; try { n = (await q("insert into hosts values ('me@x.com') returning email")).length; } catch { n = 0; } ok('non-host cannot add a host', n === 0); }
 
@@ -502,14 +502,14 @@ await expectErr('after the start, a closed mock round is locked', "select report
 await su();
 await db.exec("insert into hosts (email, permanent) values ('perm@x.com', true)");
 await as(HOST);
-await expectErr('a host cannot remove a permanent host', "delete from hosts where email='perm@x.com'", [], /permanent host/);
+await expectErr('a host cannot remove a permanent host', "delete from hosts where email='perm@x.com'", [], /organizer/);
 await expectErr('a host cannot add a permanent host', "insert into hosts (email, permanent) values ('p2@x.com', true)", [], /database owner/);
 await expectErr('a host cannot make a host permanent', "update hosts set permanent = true where email=$1", [HOST], /database owner/);
 await expectErr('a host cannot unset permanent', "update hosts set permanent = false where email='perm@x.com'", [], /database owner/);
 await as('perm@x.com');
 ok('a permanent host is a host', (await q('select is_admin() a'))[0].a === true);
 await su();
-await expectErr('even the owner cannot delete a permanent host directly', "delete from hosts where email='perm@x.com'", [], /permanent host/);
+await expectErr('even the owner cannot delete a permanent host directly', "delete from hosts where email='perm@x.com'", [], /organizer/);
 await expectOk('the owner unsets permanent', "update hosts set permanent = false where email='perm@x.com'");
 await expectOk('then removes the host', "delete from hosts where email='perm@x.com'");
 

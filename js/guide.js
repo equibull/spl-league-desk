@@ -52,7 +52,8 @@ const CAPTAINS = `
 </ul>
 <h3>Board coverage</h3>
 <ul>
-<li>Every player plays each of the 4 boards at least once. Check the <b>Board coverage</b> tab.</li>
+<li>Every player plays each of the 4 boards a minimum number of times in the league phase. The organizers set the minimum when they create the season (normally once). Check the <b>Board coverage</b> tab.</li>
+<li>A replacement takes over the boards that the player he replaced already played. Example: the player played boards 1 and 3, so the replacement still needs boards 2 and 4. Each player keeps his own games.</li>
 </ul>
 <h3>Playoffs</h3>
 <ul>
@@ -72,11 +73,12 @@ const HOSTS = `
 <ol>
 <li>Sign in with the email in the hosts list. Use <b>Email me a sign-in link</b>.</li>
 </ol>
-<h3>Host types</h3>
+<h3>Organizers and season hosts</h3>
 <ul>
-<li>3 permanent hosts work in every season.</li>
-<li>Permanent hosts add and remove season hosts on the <b>Seasons</b> tab.</li>
-<li>A permanent host adds a season host for one season with <b>Add season host</b>. The season host has host rights only in that season.</li>
+<li>The 3 organizers have host rights in every season. The top bar shows <b>· organizer</b>.</li>
+<li>Only organizers create or delete a season.</li>
+<li>An organizer adds a season host for one season with <b>Add season host</b> on the <b>Seasons</b> tab. The season host has host rights only in that season. The top bar shows <b>· host</b>.</li>
+<li>In this guide, "host" means an organizer or a season host.</li>
 </ul>
 <h3>Start a new season</h3>
 <ol>
@@ -129,5 +131,5 @@ export function guideHtml(role) {
   return `<p class="sub">SPL League Desk manages lineups, time slots and results for the chess league. Open it at https://equibull.github.io/spl-league-desk/.</p>
 <details${open('player')}><summary><b>Players</b></summary>${PLAYERS}</details>
 <details${open('captain')}><summary><b>Captains</b></summary>${CAPTAINS}</details>
-<details${open('host')}><summary><b>Hosts</b></summary>${HOSTS}</details>`;
+<details${open('host')}><summary><b>Organizers and hosts</b></summary>${HOSTS}</details>`;
 }

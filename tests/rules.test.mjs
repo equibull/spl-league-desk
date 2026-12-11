@@ -2,7 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   roundRobin, homeWhite, validateLineup, checkSubstitution, matchScore,
-  standings, coverage, agree, parseRoster, validateRoster, history, bonusPts, resultsCloseAt, resultsOpen,
+  standings, coverage, needText, agree, parseRoster, validateRoster, history, bonusPts, resultsCloseAt, resultsOpen,
 } from '../js/rules.js';
 
 const POT_OF = ['A', 'A', 'B', 'C', 'C', 'D'];
@@ -328,8 +328,8 @@ describe('coverage', () => {
     const c = coverage(S, 0);
     assert.equal(c.R, 2);
     assert.ok(c.warn.length > 0);
-    assert.ok(c.warn.some(w => /^Board 1: 5 players still need it, but only 2 matches left\./.test(w)));
-    assert.ok(c.warn.some(w => /still needs \d boards/.test(w)));
+    assert.ok(c.warn.some(w => /^Board 1: the players still need 5 games on it, but only 2 matches left\./.test(w)));
+    assert.ok(c.warn.some(w => /still needs B\d/.test(w)));
     assert.deepEqual(c.c[pid(0, 0)], [5, 0, 0, 0]);
   });
   test('singular match wording when one left', () => {
@@ -339,6 +339,43 @@ describe('coverage', () => {
     assert.equal(c.R, 1);
     assert.ok(c.warn.some(w => /only 1 match left/.test(w)));
   });
+  test('a replacement takes over the boards of the player he replaced; records stay separate', () => {
+    // k1 (pot A) plays board 3 in R1 and board 1 in R2 (as k0's partner), then leaves; X replaces him from R3.
+    const S = mkS({ lineups: { '0|0': L(pid(0, 0), pid(0, 3), pid(0, 1), pid(0, 4)), '0|1': L(pid(0, 1), pid(0, 3), pid(0, 2), pid(0, 4)) } });
+    S.teams[0].players.find(p => p.id === pid(0, 1)).left = 2;
+    const X = { id: 'X', name: 'X', li: 'x', pot: 'A', joined: 2 };
+    S.teams[0].players.push(X); S.pm.X = { ...X, t: 0 };
+    S.replacements = [{ t: 0, out: pid(0, 1), in: 'X', reason: 'withdrew', from: 2 }];
+    const c = coverage(S, 0);
+    assert.deepEqual(c.c[pid(0, 1)], [1, 0, 1, 0], 'the leaver keeps his own games');
+    assert.deepEqual(c.c.X, [0, 0, 0, 0], 'the replacement has no games of his own yet');
+    assert.deepEqual(c.inh.X, [1, 0, 1, 0]);
+    assert.deepEqual(c.need.X, [0, 1, 0, 1], 'the replacement still needs boards 2 and 4 only');
+    assert.equal(needText(c.need.X), 'B2, B4');
+    assert.ok(!c.warn.some(w => w.includes('P01')), 'no warning names the leaver');
+  });
+  test('a replacement of a replacement takes over both earlier players', () => {
+    const S = mkS({ lineups: { '0|0': L(pid(0, 1), pid(0, 3), pid(0, 2), pid(0, 4)) } });
+    S.teams[0].players.find(p => p.id === pid(0, 1)).left = 1;
+    for (const [id, joined, left] of [['X', 1, 2], ['Y', 2, null]]) { const p = { id, name: id, li: id, pot: 'A', joined, left }; S.teams[0].players.push(p); S.pm[id] = { ...p, t: 0 }; }
+    S.lineups['0|1'] = L(pid(0, 0), pid(0, 3), 'X', pid(0, 4));
+    S.replacements = [{ t: 0, out: pid(0, 1), in: 'X' }, { t: 0, out: 'X', in: 'Y' }];
+    const c = coverage(S, 0);
+    assert.deepEqual(c.inh.Y, [1, 0, 1, 0]);
+    assert.deepEqual(c.need.Y, [0, 1, 0, 1]);
+  });
+  test('the season minimum per board: 0 = none; too high for the number of matches warns', () => {
+    const S0 = mkS(); S0.season.boardMin = 0;
+    const c0 = coverage(S0, 0);
+    assert.deepEqual(c0.warn, []);
+    assert.deepEqual(c0.need[pid(0, 0)], [0, 0, 0, 0]);
+    const S2 = mkS(); S2.season.boardMin = 2;
+    const c2 = coverage(S2, 0);
+    assert.deepEqual(c2.need[pid(0, 0)], [2, 2, 2, 2]);
+    assert.ok(c2.warn.some(w => /6 players cannot each play every board 2 times: a team has only 7 league matches/.test(w)), c2.warn.join('|'));
+    const S1 = mkS(); assert.equal(coverage(S1, 0).min, 1, 'default minimum is 1');
+  });
+  test('needText shows repeated boards', () => assert.equal(needText([2, 0, 1, 0]), 'B1 ×2, B3'));
 });
 
 describe('agree', () => {

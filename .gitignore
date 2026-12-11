@@ -6,3 +6,4 @@ node_modules/
 HANDOFF*.md
 tests/season1-players.mjs
 tests/season2-players.mjs
+tests/season3-players.mjs

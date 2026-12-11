@@ -8,7 +8,7 @@ export function buildState(rows) {
   const s = rows.season;
   const season = {
     id: s.id, name: s.name, slug: s.slug, status: s.status, notes: s.notes || '', rules: s.rules ?? null,
-    cfg: { jokers: s.jokers, cdSwaps: s.cd_swaps, subs: s.subs }, latePenalty: Number(s.late_penalty ?? 1),
+    cfg: { jokers: s.jokers, cdSwaps: s.cd_swaps, subs: s.subs }, latePenalty: Number(s.late_penalty ?? 1), boardMin: Number(s.board_min ?? 1),
     bp: s.board_points.map(Number), bonusPlaces: s.bonus_places.map(Number),
     poFormat: s.playoff_format || 'none', poTeams: Number(s.playoff_teams ?? 0), destinySwaps: Number(s.destiny_swaps ?? 2),
     pbp: (s.playoff_board_points || [4, 3.5, 3, 2.5, 2, 2]).map(Number),
@@ -124,7 +124,7 @@ export async function supabaseStore(url, key) {
         data: { name: r.name, lichess: r.lichess, chesscom: r.chesscom, telegram: r.telegram || '' } } }));
     },
     async registerMe(r) { ok(await sb.rpc('register_me', { p_name: r.name, p_lichess: r.lichess, p_chesscom: r.chesscom, p_telegram: r.telegram || null })); },
-    // [{email, permanent}]. Permanent hosts cannot be removed in the app.
+    // [{email, permanent, season_id}]. permanent = organizer; organizers cannot be removed in the app.
     async listHosts() { return ok(await sb.from('hosts').select('email,permanent,season_id').order('email')); },
     async addHost(email, seasonId) { ok(await sb.from('hosts').insert({ email: email.trim().toLowerCase(), season_id: seasonId })); },
     async removeHost(email, seasonId) { ok(await sb.from('hosts').delete().eq('email', email).eq('season_id', seasonId)); },
@@ -400,13 +400,13 @@ export function demoStore() {
     async addHost(email, seasonId) {
       needAdmin(); const e = email.trim().toLowerCase();
       if (!/^[^@\s]+@[^@\s]+$/.test(e)) fail('Enter an email address.');
-      if (!seasonId) fail('Pick the season for this host. Only permanent hosts work in every season.');
+      if (!seasonId) fail('Pick the season for this host. Only organizers work in every season.');
       if (!db.hosts.some(h => h.email === e && h.season_id === seasonId)) db.hosts.push({ email: e, permanent: false, season_id: seasonId }); save();
     },
     async removeHost(email, seasonId) {
       needAdmin();
       const h = db.hosts.find(x => x.email === email && x.season_id === seasonId);
-      if (h?.permanent) fail(`${email} is a permanent host and cannot be removed.`);
+      if (h?.permanent) fail(`${email} is an organizer and cannot be removed.`);
       db.hosts = db.hosts.filter(x => x !== h); save();
     },
     // Same rules as replace_player() in the database.
@@ -421,8 +421,11 @@ export function demoStore() {
       const v = sp.left_round ?? from;
       if (v == null || v < -100) fail('Pick the first round the player misses.');
       if (sp.left_round == null && db.rounds.some(x => x.season_id === sid && x.round >= v && x.closed)) fail('A round from that round on is closed. Pick the first round that is not closed.');
-      const teamLineups = db.lineups.filter(l => l.team_id === sp.team_id && fixture(l.fixture_id).round >= v);
-      if (teamLineups.some(l => db.results.some(x => x.fixture_id === l.fixture_id && l.boards[x.board] === out)))
+      // A replacement added after the leaver left plays from the first round that is not closed (as the database).
+      const later = db.rounds.filter(x => x.season_id === sid && x.round >= v);
+      const open = later.filter(x => !x.closed).map(x => x.round);
+      const join = open.length ? Math.min(...open) : later.length ? Math.max(...later.map(x => x.round)) + 1 : v;
+      if (db.lineups.filter(l => l.team_id === sp.team_id && fixture(l.fixture_id).round >= v).some(l => db.results.some(x => x.fixture_id === l.fixture_id && l.boards[x.board] === out)))
         fail('The player has a result in a round from that round on. Clear it first, or pick a later round.');
       const li = (r?.lichess || '').trim().toLowerCase();
       let p = null;
@@ -442,8 +445,8 @@ export function demoStore() {
       Object.assign(sp, { left_round: v, left_reason: reason });
       db.teams.forEach(t => { if (t.id === sp.team_id && t.captain_id === out) t.captain_id = null; });
       if (p) {
-        db.season_players.push({ season_id: sid, person_id: p.id, team_id: sp.team_id, pot: sp.pot, joined_round: v });
-        teamLineups.forEach(l => {
+        db.season_players.push({ season_id: sid, person_id: p.id, team_id: sp.team_id, pot: sp.pot, joined_round: join });
+        db.lineups.filter(l => l.team_id === sp.team_id && fixture(l.fixture_id).round >= join).forEach(l => {
           const b = l.boards.indexOf(out);
           if (b < 0) return;
           l.boards[b] = p.id;
@@ -552,11 +555,11 @@ export function demoStore() {
     async createSeason(row) {
       needAdmin();
       if (db.seasons.some(s => s.slug === row.slug)) fail('A season with that short name already exists.');
-      const s = { id: uid(), status: 'setup', late_penalty: 1, board_points: [4, 3.5, 3, 2.5], bonus_places: [4, 4, 2, 2, 1, 1, 0, 0], notes: '', created_at: new Date().toISOString(),
+      const s = { id: uid(), status: 'setup', late_penalty: 1, board_min: 1, board_points: [4, 3.5, 3, 2.5], bonus_places: [4, 4, 2, 2, 1, 1, 0, 0], notes: '', created_at: new Date().toISOString(),
         playoff_format: 'page', playoff_teams: 4, destiny_swaps: 2, playoff_board_points: [4, 3.5, 3, 2.5, 2, 2], ...row };
       db.seasons.push(s); save(); return s;
     },
-    async updateSeason(id, patch) { needAdmin(); Object.assign(db.seasons.find(s => s.id === id), patch); save(); },
+    async updateSeason(id, patch) { needAdmin(); const s0 = db.seasons.find(s => s.id === id); if ('board_min' in patch && patch.board_min !== (s0.board_min ?? 1) && s0.status !== 'setup') fail('The minimum games per board is fixed once the season starts.'); Object.assign(db.seasons.find(s => s.id === id), patch); save(); },
     async startSeason(id) {
       needAdmin();
       const s = db.seasons.find(x => x.id === id);
@@ -687,7 +690,7 @@ export function demoStore() {
     async setLate(fid, team, late) { needAdmin(); db.lineups.find(x => x.fixture_id === fid && x.team_id === team).late = late; save(); },
     async setCaptain(teamId, personId) {
       needAdmin();
-      if (personId && !db.season_players.some(x => x.team_id === teamId && x.person_id === personId)) fail('The captain must be a player on the team.');
+      if (personId && !db.season_players.some(x => x.team_id === teamId && x.person_id === personId && x.left_round == null)) fail('The captain must be a player on the team. A player who left cannot be captain.');
       db.teams.find(x => x.id === teamId).captain_id = personId || null; save();
     },
     async setBonus(sid, teamId, battle, place) {

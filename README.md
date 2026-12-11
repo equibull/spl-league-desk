@@ -44,8 +44,8 @@ Before the league starts, the hosts run practice rounds, normally 2.
 
 ## Hosts
 
-- Hosts add and remove hosts on the Seasons tab. At least one host remains.
-- A permanent host (`hosts.permanent = true`) cannot be removed in the app. Only the database owner can add, change or remove one, in the Supabase SQL Editor:
+- The 3 organizers (`hosts.permanent = true`, `season_id` null) have host rights in every season. Organizers add and remove season hosts on the Seasons tab. At least one organizer remains.
+- An organizer cannot be removed in the app. Only the database owner can add, change or remove one, in the Supabase SQL Editor:
   ```sql
   insert into hosts (email, permanent) values ('name@example.com', true)
     on conflict (email) do update set permanent = true;

@@ -242,8 +242,12 @@ export function standings(S, live = false) {
   return rows;
 }
 
+// Board coverage in the league phase. Every current player must play each board at least
+// season.boardMin times (0 = no minimum). A replacement takes over the boards that the player he replaced
+// (and that player's own predecessors) already played. Each player's own games stay his own record.
+// Returns c = own games per board, inh = games taken over, eff = c + inh, need = games still needed per board.
 export function coverage(S, t) {
-  const T = S.teams[t], N = S.teams.length, c = {};
+  const T = S.teams[t], N = S.teams.length, min = S.season.boardMin ?? 1, c = {};
   T.players.forEach(p => (c[p.id] = [0, 0, 0, 0]));
   let done = 0;
   for (let r = 0; r < N - 1; r++) {
@@ -252,18 +256,37 @@ export function coverage(S, t) {
     done++;
     L.b.forEach((pid, i) => { if (c[pid]) c[pid][i]++; });
   }
-  const R = N - 1 - done, warn = [];
+  const prev = {};
+  (S.replacements || []).forEach(x => { if (x.t === t && x.in) prev[x.in] = x.out; });
+  const inh = {}, eff = {}, need = {};
+  const taken = (id, seen = new Set()) => {
+    const o = prev[id];
+    if (!o || !c[o] || seen.has(o)) return [0, 0, 0, 0];
+    seen.add(o);
+    const up = taken(o, seen);
+    return c[o].map((v, i) => v + up[i]);
+  };
+  T.players.forEach(p => {
+    inh[p.id] = taken(p.id);
+    eff[p.id] = c[p.id].map((v, i) => v + inh[p.id][i]);
+    need[p.id] = eff[p.id].map(v => Math.max(0, min - v));
+  });
+  const R = N - 1 - done, warn = [], es = n => (n === 1 ? '' : 'es');
   const cur = T.players.filter(p => p.left == null);
+  if (min && cur.length * min > N - 1)
+    warn.push(`${cur.length} players cannot each play every board ${min} time${min === 1 ? '' : 's'}: a team has only ${N - 1} league match${es(N - 1)}.`);
   for (let i = 0; i < 4; i++) {
-    const miss = cur.filter(p => !c[p.id][i]).length;
-    if (miss > R) warn.push(`Board ${i + 1}: ${miss} players still need it, but only ${R} match${R === 1 ? '' : 'es'} left.`);
+    const n = cur.reduce((a, p) => a + need[p.id][i], 0);
+    if (n > R) warn.push(`Board ${i + 1}: the players still need ${n} game${n === 1 ? '' : 's'} on it, but only ${R} match${es(R)} left.`);
   }
   cur.forEach(p => {
-    const miss = c[p.id].filter(x => !x).length;
-    if (miss > R) warn.push(`${p.name} still needs ${miss} boards, but only ${R} match${R === 1 ? '' : 'es'} left.`);
+    const n = need[p.id].reduce((a, b) => a + b, 0);
+    if (n > R) warn.push(`${p.name} still needs ${needText(need[p.id])}, but only ${R} match${es(R)} left.`);
   });
-  return { c, R, warn };
+  return { c, inh, eff, need, R, warn, min };
 }
+// "B2, B4" or "B1 ×2, B3": the games a player still needs, per board.
+export const needText = n => n.map((x, i) => (x ? `B${i + 1}${x > 1 ? ' ×' + x : ''}` : '')).filter(Boolean).join(', ');
 
 const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
@@ -491,7 +514,7 @@ export function leagueGames(LG, pid) {
 export function tiebreakCandidates(LG, r, i, t, g) {
   const P = LG.po, f = P.fixtures[r][i], side = f.h === t ? 'hp' : 'ap';
   const used = (P.tiebreaks[r + '|' + i] || []).slice(0, g).map(x => x?.[side]).filter(Boolean);
-  const left = LG.teams[t].players.filter(p => p.left == null && !used.includes(p.id)).map(p => ({ ...p, games: leagueGames(LG, p.id) }));
+  const left = LG.teams[t].players.filter(p => plays(P, p, r) && !used.includes(p.id)).map(p => ({ ...p, games: leagueGames(LG, p.id) }));
   if (!left.length) return [];
   const min = Math.min(...left.map(p => p.games));
   return left.filter(p => p.games === min);

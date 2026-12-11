@@ -74,7 +74,7 @@ async function reload() {
   ui.slug = s.slug;
   LG = await store.loadSeason(s.id);
   loadedAt = Date.now();
-  // Permanent hosts are hosts of every season; a season host only of his own season.
+  // Organizers (hosts.permanent) are hosts of every season; a season host only of his own season.
   if (me) me.isAdmin = !!me.allSeasons || (me.hostSeasons || []).includes(LG.season.id);
   if (ui.t >= LG.teams.length) ui.t = 0;
   // An upcoming season opens on its open mock round; otherwise on the league round in progress.
@@ -95,7 +95,7 @@ function header() {
     ? `<label class="who">Demo: act as<select data-act="actas"><option value="guest">Visitor (not signed in)</option><option value="admin"${store.actAs === 'admin' ? ' selected' : ''}>Host</option>${
         store.people().map(p => `<option value="${p.id}"${store.actAs === p.id ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>${store.actAs === 'guest' ? '<button class="ghost sm" data-act="register">New player? Register</button>' : ''}`
     : me
-      ? `<span class="who">${esc(me.name || me.email)}${me.isAdmin ? ' · host' : ''} <button class="ghost sm" data-act="signout">Sign out</button></span>`
+      ? `<span class="who">${esc(me.name || me.email)}${me.allSeasons ? ' · organizer' : me.isAdmin ? ' · host' : ''} <button class="ghost sm" data-act="signout">Sign out</button></span>`
       : `<form class="who" data-form="signin"><input type="email" name="email" required placeholder="Your email" aria-label="Email"><button class="sm">Email me a sign-in link</button><button type="button" class="ghost sm" data-act="register">New player? Register</button></form>`;
   const sel = seasons.length
     ? `<label class="who">Season<select data-act="season">${seasons.map(s => `<option value="${esc(s.slug)}"${s.slug === ui.slug ? ' selected' : ''}>${esc(s.name)}${s.status === 'completed' ? ' (completed)' : s.status === 'setup' ? ' (upcoming)' : ' (in progress)'}</option>`).join('')}</select></label>`
@@ -262,11 +262,15 @@ function vCaptain() {
   </section>`;
 }
 
+const coverageRule = m => (m ? `Every player must play each of the 4 boards at least ${m === 1 ? 'once' : m + ' times'} in the league phase. A replacement takes over the boards that the player he replaced already played.` : 'This season has no minimum games per board.');
+
 function vBoards() {
   if (!S.teams.length) return noFixtures();
   const t = ui.t, T = S.teams[t], cv = R.coverage(S, t);
-  return `<section class="band">${statusNote()}<h2>Board coverage</h2><p class="sub">Every player must play each of the 4 boards at least once in the league. ${cv.R} match${cv.R === 1 ? '' : 'es'} still without a lineup you can see.</p>${teamSel()}
-  <div class="scroll"><table class="cov"><thead><tr><th>Player</th><th>Pot</th>${[1, 2, 3, 4].map(b => `<th>B${b}</th>`).join('')}<th>Games</th></tr></thead><tbody>${T.players.map(p => { const c = cv.c[p.id]; return `<tr><td>${esc(p.name)}${p.id === T.captainId ? ' <em>(C)</em>' : ''}${leftNote(p) ? ` <small>${esc(leftNote(p).trim())}</small>` : ''}</td><td>${p.pot}</td>${c.map(x => `<td class="${x ? 'y' : 'n'}">${x || '·'}</td>`).join('')}<td>${c.reduce((a, b) => a + b, 0)}</td></tr>`; }).join('')}</tbody></table></div>
+  return `<section class="band">${statusNote()}<h2>Board coverage</h2><p class="sub">${coverageRule(cv.min)} ${cv.R} match${cv.R === 1 ? '' : 'es'} still without a lineup you can see.</p>${teamSel()}
+  <div class="scroll"><table class="cov"><thead><tr><th>Player</th><th>Pot</th>${[1, 2, 3, 4].map(b => `<th>B${b}</th>`).join('')}<th>Games</th><th>Still needs</th></tr></thead><tbody>${T.players.map(p => { const c = cv.c[p.id], h = cv.inh[p.id], gone = p.left != null;
+    return `<tr><td>${esc(p.name)}${p.id === T.captainId ? ' <em>(C)</em>' : ''}${leftNote(p) ? ` <small>${esc(leftNote(p).trim())}</small>` : ''}</td><td>${p.pot}</td>${c.map((x, i) => `<td class="${gone ? '' : cv.eff[p.id][i] >= Math.max(cv.min, 1) ? 'y' : 'n'}">${x || '·'}${h[i] ? `<small title="Taken over from the player he replaced"> +${h[i]}</small>` : ''}</td>`).join('')}<td>${c.reduce((a, b) => a + b, 0)}</td><td>${gone ? '–' : esc(R.needText(cv.need[p.id]) || 'Done')}</td></tr>`; }).join('')}</tbody></table></div>
+  ${T.players.some(p => cv.inh[p.id].some(Boolean)) ? '<p class="note">+n = games on that board taken over from the player he replaced. Each player keeps his own games.</p>' : ''}
   ${cv.warn.length ? `<ul class="bad">${cv.warn.map(w => `<li>${esc(w)}</li>`).join('')}</ul>` : `<p class="ok">On track: the remaining matches can still cover every board.</p>`}</section>`;
 }
 
@@ -429,7 +433,7 @@ function defaultRules() {
     `The Joker must be used by round ${N - 2} (the second-last round), so that the 1 A/B + 3 C/D match fits.`,
     `3 C/D option: field 1 A/B + 3 C/D by choice. This earns one 3 A/B + 1 C/D lineup in any later match of your choice, without using the Joker. ${c.cdSwaps} option${pl(c.cdSwaps)} per team.`,
     'In short: a strong lineup first forces a weak lineup in the next match. A weak lineup first earns a strong lineup later.',
-    'Every player must play each of the 4 boards at least once in the league phase.'])}
+    coverageRule(s.boardMin ?? 1)])}
   ${sec('Colours', [
     'Colour code 1: the first-listed team plays White on Boards 1 and 4 and Black on Boards 2 and 3.',
     'Colour code 2: the reverse.'])}
@@ -530,19 +534,21 @@ function vSeasons() {
     <label class="fld">Jokers per team<input name="jokers" type="number" min="0" max="5" value="${seasons[0]?.jokers ?? 1}"></label>
     <label class="fld">3 C/D options per team<input name="cd_swaps" type="number" min="0" max="5" value="${seasons[0]?.cd_swaps ?? 1}"></label>
     <label class="fld">Substitutions per team<input name="subs" type="number" min="0" max="10" value="${seasons[0]?.subs ?? 2}"></label>
+    <label class="fld">Minimum games on each board for every player (league phase; 0 = none)<input name="board_min" type="number" min="0" max="9" value="${seasons[0]?.board_min ?? 1}"></label>
+    <p class="note">Each team plays one match less than the number of teams. 6 players × the minimum must not be more than that (10 teams: at most 1). The minimum is fixed once the season starts.</p>
     ${playoffFields(ui.newPo || seasons[0] || {})}
     <div class="row"><button>Create season</button></div></form><p class="note">The new season is upcoming until you start it. Starting it completes the season in progress: only one season is played at a time.</p>` : ''}
   ${me?.allSeasons || me?.hostSeasons?.length ? vHosts() : ''}</section>`;
 }
 
-// Permanent hosts work in every season and add or remove season hosts. A season host works in one season only.
+// Organizers work in every season and add or remove season hosts. A season host works in one season only.
 function vHosts() {
   const sName = id => seasons.find(x => x.id === id)?.name || 'a deleted season', perm = hosts.filter(h => h.season_id == null), bySeason = hosts.filter(h => h.season_id != null);
   const cur = S?.season.id || seasons[0]?.id;
-  return `<h3>Hosts</h3><p class="sub">Permanent hosts are hosts of every season. Every other host is the host of one season only, and has host rights only in that season. Hosts sign in with these email addresses.</p>
-  <ul class="hosts">${perm.map(h => `<li>${esc(h.email)}${h.email === me.email ? ' <em>(you)</em>' : ''} <em>(permanent: all seasons)</em></li>`).join('')}
+  return `<h3>Organizers and hosts</h3><p class="sub">The organizers have host rights in every season. Every other host is the host of one season only, and has host rights only in that season. Organizers and hosts sign in with these email addresses.</p>
+  <ul class="hosts">${perm.map(h => `<li>${esc(h.email)}${h.email === me.email ? ' <em>(you)</em>' : ''} <em>(organizer: all seasons)</em></li>`).join('')}
   ${bySeason.map(h => `<li>${esc(h.email)}${h.email === me.email ? ' <em>(you)</em>' : ''} · ${esc(sName(h.season_id))}${me.allSeasons ? ` <button class="ghost sm" data-act="rmhost" data-email="${esc(h.email)}" data-season="${esc(h.season_id)}">Remove</button>` : ''}</li>`).join('')}</ul>
-  <p class="note">Only the database owner adds or removes a permanent host (Supabase SQL Editor).${me.allSeasons ? '' : ' Only a permanent host adds or removes season hosts.'}</p>
+  <p class="note">Only the database owner adds or removes an organizer (Supabase SQL Editor).${me.allSeasons ? '' : ' Only an organizer adds or removes season hosts.'}</p>
   ${me.allSeasons && seasons.length ? `<form class="row" data-form="addhost"><input type="email" name="email" required placeholder="new.host@example.com" aria-label="New host email"><select name="season" aria-label="Season of the new host">${seasons.filter(x => x.status !== 'completed').map(x => `<option value="${x.id}"${x.id === cur ? ' selected' : ''}>${esc(x.name)}</option>`).join('')}</select><button>Add season host</button></form>` : ''}`;
 }
 
@@ -599,6 +605,8 @@ function vSetup() {
     <label class="fld">3 C/D options per team<input name="cd_swaps" type="number" min="0" max="5" value="${s.cfg.cdSwaps}"${done ? ' disabled' : ''}></label>
     <label class="fld">Substitutions per team<input name="subs" type="number" min="0" max="10" value="${s.cfg.subs}"${done ? ' disabled' : ''}></label>
     <label class="fld">Team points lost per late lineup<input name="late_penalty" type="number" min="0" max="5" step="0.5" value="${s.latePenalty}"${done ? ' disabled' : ''}></label>
+    <label class="fld">Minimum games on each board for every player (league phase; 0 = none)<input name="board_min" type="number" min="0" max="9" value="${s.boardMin}"${done || s.status !== 'setup' ? ' disabled' : ''}></label>
+    ${s.status === 'setup' && S.teams.length && s.boardMin * 6 > S.teams.length - 1 ? `<p class="msg err">With ${S.teams.length} teams each team plays ${S.teams.length - 1} league matches: 6 players cannot each play every board ${s.boardMin} times.</p>` : ''}
     ${playoffFields({ playoff_format: s.poFormat, playoff_teams: s.poTeams, destiny_swaps: s.destinySwaps }, done || LG.po.fixtures.length ? ' disabled' : '')}
     ${LG.po.fixtures.length && !done ? '<p class="note">The playoffs have started, so their format is fixed.</p>' : ''}
     ${done ? '' : '<div class="row"><button>Save rules</button></div>'}</form>
@@ -756,10 +764,10 @@ document.addEventListener('submit', e => {
   }
   if (k === 'signin') return act(() => store.signIn(v.email.trim()), 'Check your email for the sign-in link. Open it on this device.');
   if (k === 'result') { const f = S.fixtures[+form.dataset.r][+form.dataset.i]; return act(() => store.reportResult(f.id, +form.dataset.b, v.outcome, v.url.trim()), 'Result saved.'); }
-  if (k === 'cfg') return act(() => store.updateSeason(S.season.id, { name: v.name.trim(), jokers: +v.jokers, cd_swaps: +v.cd_swaps, subs: +v.subs, late_penalty: +v.late_penalty,
+  if (k === 'cfg') return act(() => store.updateSeason(S.season.id, { name: v.name.trim(), jokers: +v.jokers, cd_swaps: +v.cd_swaps, subs: +v.subs, late_penalty: +v.late_penalty, ...(v.board_min != null ? { board_min: +v.board_min } : {}),
     ...(v.playoff_format ? poPatch(v) : {}) }), 'Rules saved.');
   if (k === 'newseason') return act(async () => {
-    const s = await store.createSeason({ name: v.name.trim(), slug: v.slug.trim(), jokers: +v.jokers, cd_swaps: +v.cd_swaps, subs: +v.subs, ...poPatch(v) });
+    const s = await store.createSeason({ name: v.name.trim(), slug: v.slug.trim(), jokers: +v.jokers, cd_swaps: +v.cd_swaps, subs: +v.subs, board_min: +v.board_min, ...poPatch(v) });
     ui.newPo = null;
     ui.slug = s.slug; location.hash = `#/${s.slug}/setup`;
   }, 'Season created. Add the roster next.');
