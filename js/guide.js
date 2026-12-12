@@ -2,7 +2,7 @@
 const PLAYERS = `
 <h3>Sign in</h3>
 <ol>
-<li>Open https://equibull.github.io/spl-league-desk/.</li>
+<li>Open https://knightoutpost.github.io/spl-league-desk/.</li>
 <li>Type your email. Tap <b>Email me a sign-in link</b>.</li>
 <li>Open the email on the same device. Tap the link. Check the spam folder if the email is missing.</li>
 <li>If you are new, tap <b>New player? Register</b>. Enter your name, email, Lichess ID and Chess.com ID. The Telegram username is optional.</li>
@@ -134,7 +134,7 @@ const HOSTS = `
 
 export function guideHtml(role) {
   const open = (r) => (role === r || (role !== 'captain' && role !== 'host' && r === 'player') ? ' open' : '');
-  return `<p class="sub">SPL League Desk manages lineups, time slots and results for the chess league. Open it at https://equibull.github.io/spl-league-desk/.</p>
+  return `<p class="sub">SPL League Desk manages lineups, time slots and results for the chess league. Open it at https://knightoutpost.github.io/spl-league-desk/.</p>
 <details${open('player')}><summary><b>Players</b></summary>${PLAYERS}</details>
 <details${open('captain')}><summary><b>Captains</b></summary>${CAPTAINS}</details>
 <details${open('host')}><summary><b>Organizers and hosts</b></summary>${HOSTS}</details>`;
